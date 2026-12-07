@@ -1,0 +1,49 @@
+# ---------------------------------------------------------------
+#  IHX Pre-Auth Bot - settings
+# ---------------------------------------------------------------
+
+# IHX portal address (the page you open to log in / see Claims Management)
+portal_url: "https://provider.ihx.in/claims/in-patient"
+
+# Browser: "msedge" (Edge) or "chrome"
+browser_channel: "chrome"   # or "msedge" for Edge
+
+# true = the bot uses the Chrome window opened by start_chrome.bat, which stays open and
+# logged in between runs (log in + OTP once a day). false = the bot opens its own window each run.
+attach_to_open_chrome: true
+debug_port: 9222
+
+# Where the bot keeps its own browser profile (so you only log in once)
+profile_dir: "browser_profile"
+
+# Where patients come from: "excel" for now, "his" once the HIS connector is built
+data_source: "excel"
+excel_path: "patients.xlsx"
+
+# Root folder holding one sub-folder per patient (e.g. D:\PREAUTH\PATIENT NAME\)
+docs_root: 'D:\PREAUTH'
+allowed_extensions: [".pdf", ".png", ".jpg", ".jpeg", ".xls", ".xlsx", ".csv", ".json"]
+max_file_mb: 15
+
+# Defaults used when a patient row leaves a column blank
+defaults:
+  payer: "Yeshasvini_2026"
+  line_of_treatment: "Surgical Management"
+  treatment: "Others"
+  room_type: "Others"
+  diagnosis: "CATARACT IN LEFT EYE"
+  treatment_details: "CATARACT IN LEFT EYE"
+  package_code: "2A.S3.00029"
+  remarks: "PATIENT PREAUTH DOC ATTACHED FOR APPROVAL"
+  doctor_name: "SAMPLE DOCTOR"
+  doctor_reg_no: "00000000000"
+  doctor_mobile: ""
+
+# Date format the IHX date picker shows, e.g. 02/Dec/2026 04:17 PM
+date_format: "%d/%b/%Y %I:%M %p"
+
+# Seconds to wait for each element before giving up and asking you to do it by hand
+timeout_s: 20
+
+# If true, the bot stops after every section so you can check it (use for the first few runs)
+step_mode: false

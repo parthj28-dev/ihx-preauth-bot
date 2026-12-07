@@ -1,0 +1,8 @@
+# Doctors shown in the launcher. Edit here or with "Add doctor" in the launcher.
+# package_code / diagnosis / treatment_details / remarks are optional:
+# fill them only if this doctor's cases usually differ from config.yaml.
+doctors:
+  - key: dr-sample
+    name: SAMPLE DOCTOR
+    reg_no: "00000000000"
+    mobile: ""
