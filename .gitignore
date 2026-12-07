@@ -1,0 +1,7 @@
+browser_profile/
+results.csv
+diagnose.txt
+diagnose.png
+diagnose_calendar.html
+__pycache__/
+*.pyc
