@@ -16,7 +16,8 @@ debug_port: 9222
 # Where the bot keeps its own browser profile (so you only log in once)
 profile_dir: "browser_profile"
 
-# Where patients come from: "excel" for now, "his" once the HIS connector is built
+# Where patients come from: "excel" (patients.xlsx), or "yeshasvini_report" (Yeshasvini's own
+# claim report, the 98-column Excel), or "his" once the HIS connector is built
 data_source: "excel"
 excel_path: "patients.xlsx"
 
@@ -47,3 +48,26 @@ timeout_s: 20
 
 # If true, the bot stops after every section so you can check it (use for the first few runs)
 step_mode: false
+
+# Aadhaar checks (logic from the ECHS bot). The sheet's Aadhaar is always checked
+# offline: 12 digits, never starting 0/1, valid Aadhaar checksum.
+# With read_card_with_ai: true, Gemini also reads the Aadhaar card in the patient's
+# folder (a file whose name contains "aadhar"/"aadhaar") and the bot stops the
+# patient if the card's number or name differs from the sheet.
+# Key: set the GEMINI_API_KEY environment variable, or paste it alone into gemini_key.txt
+aadhaar_check:
+  read_card_with_ai: false
+  gemini_model: "gemini-2.5-flash"
+  card_required: true            # stop if there's no Aadhaar card file in the folder
+  block_on_name_mismatch: true   # stop if the card's name differs from the sheet
+  block_on_edit_signs: false     # if Gemini thinks the card looks edited: true = stop, false = just warn
+  key_file: "gemini_key.txt"
+
+# Yeshasvini's claim report as the patient list (data_source: yeshasvini_report).
+# Card Number is typed into IHX's URN search; diagnosis/eye/package come only from the
+# report (never from the defaults above). The report has no times, so these are used:
+yeshasvini_report:
+  path: "yeshasvini_report.xlsx"
+  times:
+    admission: "09:00"
+    discharge: "18:00"

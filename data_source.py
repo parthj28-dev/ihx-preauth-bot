@@ -6,6 +6,7 @@ filled in and the bot itself does not change.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
@@ -34,6 +35,10 @@ class Patient:
     docs_folder: str = ""          # blank = <docs_root>\<patient_name>
     remarks: str = ""
     payer: str = ""
+    member_urn: str = ""          # the 10-digit URN IHX shows on the member card, to check the pick
+    age: str = ""
+    gender: str = ""
+    source_notes: list = field(default_factory=list, repr=False)
     row_ref: str = field(default="", repr=False)  # e.g. "Excel row 4", for logs
     excel_row: int = field(default=0, repr=False)  # sheet row number, for writing status back
 
@@ -108,6 +113,97 @@ class ExcelSource:
         return out
 
 
+class YeshasviniReportSource:
+    """Yeshasvini's own claim report (Excel, one row per case, 98 columns).
+
+    Column meanings, worked out from the Mysore report:
+      Card Number (16 digits)  -> what IHX's "URN No." search box takes (the video typed 16 digits)
+      URN (10 digits)          -> what IHX prints on the member card; kept to check the right card was picked
+      Patient Contact No, Memeber District, Age, Gender, Package Code, Date Of Admission/Discharge
+
+    Never filled from config defaults here: diagnosis, treatment details and package. A wrong
+    default (say, LEFT eye for a right-eye case) would go onto a real claim, so a row the
+    report can't fully describe stops instead.
+    """
+
+    NO_DEFAULTS = {"diagnosis", "treatment_details", "package_code"}
+    # what each package is for, so the diagnosis text can be built with the right eye
+    PACKAGE_DIAGNOSIS = {"2A.S3.00029": "CATARACT", "2B.S3.00031": "CATARACT", "2B.S3.00037": "RETINOPATHY"}
+
+    def __init__(self, path: str, times: dict):
+        self.path = Path(path)
+        self.times = times or {}
+
+    @staticmethod
+    def eye_side(text: str) -> str:
+        t = " " + re.sub(r"[^A-Z]", " ", str(text or "").upper()) + " "
+        right = re.search(r" (RIGHT|RT|RE|OD) ", t)
+        left = re.search(r" (LEFT|LT|LE|OS) ", t)
+        if right and left or re.search(r" (BOTH|BE|OU) ", t):
+            return "BOTH"
+        return "RIGHT" if right else "LEFT" if left else ""
+
+    def get_patients(self, defaults: dict) -> list[Patient]:
+        from openpyxl import load_workbook
+        ws = load_workbook(self.path, data_only=True).active
+        col = {}
+        for i, c in enumerate(ws[1], start=1):          # first column wins for repeated headers
+            col.setdefault(str(c.value or "").strip().lower(), i)
+
+        def get(row, name):
+            i = col.get(name.lower())
+            return ws.cell(row, i).value if i else None
+
+        def at(day, hhmm):
+            h, m = (int(x) for x in str(hhmm).split(":"))
+            return datetime(day.year, day.month, day.day, h, m)
+
+        out = []
+        for r in range(2, ws.max_row + 1):
+            card = _digits(get(r, "Card Number"))
+            if not card:
+                continue
+            notes = []
+            doa, dod = get(r, "Date Of Admission"), get(r, "Date Of Discharge")
+            if not isinstance(doa, datetime) or not isinstance(dod, datetime):
+                raise ValueError(f"row {r}: admission/discharge dates missing")
+            if isinstance(get(r, "Actual DOA"), datetime) and get(r, "Actual DOA").date() != doa.date():
+                notes.append(f"report has two admission dates ({doa:%d-%b} pre-auth, {get(r, 'Actual DOA'):%d-%b} actual); using {doa:%d-%b}")
+            t_in, t_out = self.times.get("admission", "09:00"), self.times.get("discharge", "18:00")
+            if doa.hour == doa.minute == 0:
+                notes.append(f"report has no times; using {t_in} -> {t_out} from config.yaml")
+                doa, dod = at(doa, t_in), at(dod, t_out)
+            pkg = _clean(get(r, "Package Code")).upper()
+            side = self.eye_side(get(r, "Approval Remarks")) or self.eye_side(get(r, "Procedure Name"))
+            what = self.PACKAGE_DIAGNOSIS.get(pkg, "")
+            diagnosis = f"{what} IN {side} EYE" if what and side in ("LEFT", "RIGHT") else ""
+            if not side:
+                notes.append("eye side (left/right) not in the report")
+            elif side == "BOTH":
+                notes.append("report mentions both eyes")
+            if pkg and not what:
+                notes.append(f"package {pkg} has no diagnosis wording set up yet")
+            age = _clean(get(r, "Age"))
+            if age and (not age.lstrip("-").isdigit() or int(age) <= 0):
+                notes.append(f"age in the report is '{age}'")
+            p = Patient(
+                urn=card,
+                member_urn=_digits(get(r, "URN")),
+                patient_name=" ".join(_clean(get(r, "Patient Name")).upper().split()),
+                mobile=_digits(get(r, "Patient Contact No"))[-10:],
+                district=_clean(get(r, "Memeber District")) or _clean(get(r, "Member District")),
+                aadhaar="",
+                admission_dt=doa, discharge_dt=dod,
+                diagnosis=diagnosis, treatment_details=diagnosis, package_code=pkg,
+                age=age, gender=_clean(get(r, "Gender")),
+                source_notes=notes,
+                row_ref=f"report row {r}",
+            )
+            p.apply_defaults({k: v for k, v in defaults.items() if k not in self.NO_DEFAULTS})
+            out.append(p)
+        return out
+
+
 class HISSource:
     """Placeholder: pull admitted Yeshasvini patients from the hospital HIS.
 
@@ -129,8 +225,13 @@ def validate(p: Patient) -> list[str]:
         bad.append("patient name missing")
     if len(p.mobile) != 10 or p.mobile[0] not in "6789":
         bad.append(f"mobile '{p.mobile}' is not a 10-digit Indian mobile")
-    if len(p.aadhaar) != 12:
-        bad.append(f"Aadhaar '{p.aadhaar}' is not 12 digits")
+    from aadhaar_check import clean_aadhaar, masked
+    if not p.aadhaar:
+        bad.append("Aadhaar missing (fill it in, or turn on aadhaar_check to read it from the card)")
+    else:
+        ok, why = clean_aadhaar(p.aadhaar)
+        if not ok:
+            bad.append(f"Aadhaar {masked(p.aadhaar)} is not a valid Aadhaar number: {why}")
     if not p.district:
         bad.append("district missing")
     if p.discharge_dt <= p.admission_dt:
@@ -147,5 +248,10 @@ def validate(p: Patient) -> list[str]:
 
 
 def get_patients(cfg: dict) -> list[Patient]:
-    src = ExcelSource(cfg["excel_path"]) if cfg["data_source"] == "excel" else HISSource()
+    kind = cfg["data_source"]
+    if kind == "yeshasvini_report":
+        y = cfg.get("yeshasvini_report", {}) or {}
+        src = YeshasviniReportSource(y.get("path", "yeshasvini_report.xlsx"), y.get("times", {}))
+    else:
+        src = ExcelSource(cfg["excel_path"]) if kind == "excel" else HISSource()
     return src.get_patients(cfg.get("defaults", {}))

@@ -76,6 +76,7 @@ Double-click one of these in the folder:
 
 | File | What it does |
 |---|---|
+| `0 Check patients only (no IHX).bat` | Runs every data, document and Aadhaar check and lists which patients are ready. IHX isn't opened. |
 | `1 Test run - one patient, no upload.bat` | Asks for a URN, fills that patient's form slowly with a pause after each section, and uploads **nothing**. Use it to check the bot or demo it. |
 | `2 Run one patient.bat` | Asks for a URN, fills the form, uploads the documents, and pauses after each section. Use it for the first real cases. |
 | `3 Run all patients.bat` | Works through every pending patient, stopping before Submit on each one. |
@@ -108,10 +109,43 @@ Double-click **`launcher.bat`**:
 
 ---
 
+## Using Yeshasvini's claim report as the patient list
+Set `data_source: yeshasvini_report` in `config.yaml`, and `yeshasvini_report: path:` to the report (the 98-column Excel from Yeshasvini).
+
+| Report column | Used for |
+|---|---|
+| Card Number (16 digits) | Typed into IHX's "URN No." search |
+| URN (10 digits) | Checked against the member IHX opens |
+| Patient Name, Patient Contact No, Memeber District | Patient card, mobile, district |
+| Date Of Admission / Date Of Discharge | Dates. The report has no times, so `yeshasvini_report: times` is used |
+| Package Code | Package |
+| Approval Remarks / Procedure Name | Eye side, giving the diagnosis "CATARACT IN RIGHT EYE" |
+
+Not in the report: **Aadhaar** (read from the card with `aadhaar_check`), **doctor** (from `doctors.yaml` / the launcher) and **documents** (the patient's folder). Diagnosis, eye side and package are never taken from the defaults for this source. A row that doesn't say which eye stops instead of guessing.
+
+## Aadhaar checks
+The Aadhaar logic is taken from the ECHS bot (`card_extract.py`). Like there, the AI's answer is never trusted as-is: every number is checked again in code.
+
+**Always on, no AI:** the Aadhaar in `patients.xlsx` must be a real Aadhaar number: 12 digits, not starting with 0 or 1, and passing UIDAI's checksum (Verhoeff). A typo in any one digit, or two swapped digits, is caught before IHX is opened.
+
+**With Gemini (`read_card_with_ai: true` in `config.yaml`):** the bot reads the Aadhaar card in each patient's folder (a PDF or photo with "aadhar"/"aadhaar" in its name) and stops the patient if:
+- no valid Aadhaar can be read from the card (a misread digit fails the checksum; a 16-digit VID is rejected)
+- the card's number differs from the sheet
+- the card's name doesn't match the sheet (spacing and initials are allowed; a missing word, as with family members, is not)
+- there's no Aadhaar card in the folder (`card_required`)
+
+If the sheet's Aadhaar is blank, it's taken from the card. If Gemini thinks the card looks edited, the bot warns, or stops if `block_on_edit_signs: true`. Messages only ever show the last 4 digits.
+
+**Gemini key:** set the `GEMINI_API_KEY` environment variable, or paste the key alone into a file `gemini_key.txt` in this folder. It's in `.gitignore`, so it's never committed. Use a company key for real patient documents.
+
+**Test it without touching IHX:** double-click `0 Check patients only (no IHX).bat` (or `run.bat --check-only`). It runs every check and lists which patients are ready.
+
+To check the logic itself: `python test_aadhaar.py`. It needs no key or internet.
+
 ## Results
 - **`patients.xlsx`** status column: `SUBMITTED` rows aren't run again. `SKIPPED` and `CHECK DATA` rows run again next time, once fixed.
 - **`results.csv`**: every patient, with time, status and reason.
-- The first line of every run shows the bot's version, e.g. `IHX bot 7 Dec, v8`.
+- The first line of every run shows the bot's version, e.g. `IHX bot 21 Dec, v10`.
 
 ## If the bot gets stuck
 Leave the IHX page exactly as it is. In the folder, click the address bar, type `cmd`, press Enter, and run:
@@ -132,6 +166,8 @@ For a pop-up that closes when you switch windows (like the calendar's time box),
 | `data_source.py` | Reads and checks `patients.xlsx` |
 | `launcher.py` | The doctor-tile window |
 | `diagnose.py` | Read-only page check for fixing the bot |
+| `aadhaar_check.py` | Aadhaar number checks and Gemini card reading |
+| `test_aadhaar.py` | Tests for the Aadhaar checks (no key needed) |
 | `config.yaml` | Settings and defaults |
 | `doctors.yaml` | Doctors shown in the launcher |
 | `patients.xlsx` | Patient list (template) |

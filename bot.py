@@ -22,9 +22,10 @@ import yaml
 from playwright.sync_api import Locator, Page, TimeoutError as PWTimeout, sync_playwright
 
 from data_source import Patient, get_patients, validate
+import aadhaar_check
 
 HERE = Path(__file__).parent
-VERSION = "7 Dec, v8"
+VERSION = "21 Dec, v10"
 
 
 class SkipPatient(Exception):
@@ -279,6 +280,9 @@ class IHX:
         except PWTimeout:
             pass
         self.by_label("Mobile No.").wait_for(timeout=self.t)
+        # the report's 10-digit URN should appear on the member IHX opened
+        if p.member_urn and p.member_urn not in self.page.locator("body").inner_text():
+            print(f"\n     note: URN {p.member_urn} from the report isn't shown on this member - check it's the right person", end=" ")
 
     def member_details(self, p: Patient):
         self.text_field("Mobile No.", p.mobile)
@@ -527,16 +531,21 @@ def connect_bot_chrome(pw, cfg: dict, port: int, slow: int, wait_s: int = 40):
 
 
 # ---------- documents ----------
-def find_documents(p: Patient, cfg: dict) -> list[Path]:
+def patient_folder(p: Patient, cfg: dict) -> Path:
+    """docs_root/<patient name> (or the docs_folder column), matched without caring about case."""
     root = Path(cfg["docs_root"])
     folder = Path(p.docs_folder) if p.docs_folder else root / p.patient_name
     if not folder.is_absolute():
         folder = root / folder
     if not folder.exists() and root.exists():
-        # case-insensitive match on the patient's folder name
         hits = [d for d in root.iterdir() if d.is_dir() and d.name.upper() == folder.name.upper()]
         if hits:
             folder = hits[0]
+    return folder
+
+
+def find_documents(p: Patient, cfg: dict) -> list[Path]:
+    folder = patient_folder(p, cfg)
     if not folder.exists():
         raise FileNotFoundError(f"no documents folder {folder}")
     exts = {e.lower() for e in cfg["allowed_extensions"]}
@@ -589,6 +598,8 @@ def main():
     ap.add_argument("--step", action="store_true", help="pause after every section")
     ap.add_argument("--only", help="run just this URN")
     ap.add_argument("--doctor", help="run only this doctor's patients, with their details (doctors.yaml)")
+    ap.add_argument("--check-only", action="store_true",
+                    help="run the data, document and Aadhaar checks, then stop without opening IHX")
     ap.add_argument("--no-upload", action="store_true",
                     help="test run: skip the documents step (nothing is sent to IHX)")
     ap.add_argument("--slow", action="store_true",
@@ -600,7 +611,7 @@ def main():
         cfg["no_upload"] = True
     if args.step or args.slow:
         cfg["step_mode"] = True
-    if "REPLACE" in cfg["portal_url"]:
+    if "REPLACE" in cfg["portal_url"] and not args.check_only:
         sys.exit("Set portal_url in config.yaml first.")
 
     if args.doctor:
@@ -631,8 +642,15 @@ def main():
     if args.only:
         patients = [p for p in patients if p.urn == args.only]
     ok = []
+    total = len(patients)
+    if (cfg.get("aadhaar_check") or {}).get("read_card_with_ai"):
+        print("Reading Aadhaar cards with Gemini...", flush=True)
     for p in patients:
-        problems = validate(p)
+        folder = patient_folder(p, cfg)
+        problems, notes = aadhaar_check.check_patient(p, cfg, folder if folder.exists() else None)
+        problems += validate(p)
+        for n in list(p.source_notes) + notes:
+            print(f"  {p.patient_name}: {n}", flush=True)
         if not cfg.get("no_upload"):
             try:
                 find_documents(p, cfg)
@@ -645,6 +663,11 @@ def main():
         else:
             ok.append(p)
     patients = ok
+    if args.check_only:
+        print(f"\nCheck only: {len(ok)} patient(s) ready" + (", see NOT RUN lines above for the rest." if len(ok) < total else "."))
+        for p in ok:
+            print(f"  ready: {p.patient_name}  URN {p.urn}  Aadhaar {aadhaar_check.masked(p.aadhaar)}")
+        return
     if not patients:
         sys.exit("No pending patients found.")
     print(f"IHX bot {VERSION}. {len(patients)} patient(s) to do.")
