@@ -193,7 +193,28 @@ def gemini_key(cfg: dict) -> Optional[str]:
     if key:
         return key
     f = Path(__file__).parent / cfg.get("aadhaar_check", {}).get("key_file", "gemini_key.txt")
-    return f.read_text(encoding="utf-8").strip() if f.exists() else None
+    # Notepad with hidden extensions often saves "gemini_key.txt" as "gemini_key.txt.txt"
+    for candidate in (f, f.with_name(f.name + ".txt")):
+        if candidate.exists():
+            return candidate.read_text(encoding="utf-8-sig").strip() or None
+    return None
+
+
+def ai_enabled(cfg: dict) -> bool:
+    """read_card_with_ai: true / false / auto (auto = on as soon as a Gemini key is there)."""
+    mode = (cfg.get("aadhaar_check") or {}).get("read_card_with_ai", False)
+    if str(mode).strip().lower() == "auto":
+        return gemini_key(cfg) is not None
+    return bool(mode)
+
+
+# Errors that a retry can't fix, with what to do about each
+_FATAL = {
+    400: "Google rejected the request - check the key in gemini_key.txt was pasted whole",
+    401: "Google didn't accept the key - create a new one in AI Studio and paste it into gemini_key.txt",
+    403: "this key isn't allowed to use the Gemini API - create a new one in AI Studio",
+    404: "this key can't use the model '{model}' - change gemini_model in config.yaml",
+}
 
 
 def _ask_gemini(image: bytes, mime: str, page: int, key: str, model: str) -> dict:
@@ -206,13 +227,16 @@ def _ask_gemini(image: bytes, mime: str, page: int, key: str, model: str) -> dic
             resp = client.models.generate_content(
                 model=model,
                 contents=[types.Part.from_bytes(data=image, mime_type=mime), CARD_PROMPT.format(page=page)],
-                config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0),
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
             )
             text = (resp.text or "").strip()
             text = re.sub(r"^```(?:json)?|```$", "", text).strip()
             data = json.loads(text)
             return data if isinstance(data, dict) else {}
         except Exception as e:  # network blip, rate limit, bad JSON: retry, then give up
+            code = getattr(e, "code", None)
+            if code in _FATAL:
+                raise RuntimeError(f"Gemini error {code}: " + _FATAL[code].format(model=model)) from None
             last = e
             time.sleep(2 * (attempt + 1))
     raise RuntimeError(f"Gemini couldn't read the card: {last}")
@@ -265,7 +289,7 @@ def check_patient(p, cfg: dict, folder: Optional[Path], ask=_ask_gemini) -> tupl
     # here it is only used for the comparison with the card.
     sheet_num, _ = clean_aadhaar(p.aadhaar)
 
-    if not opts.get("read_card_with_ai", False):
+    if not ai_enabled(cfg):
         return problems, notes
 
     card_path = find_card(folder) if folder else None
@@ -280,7 +304,7 @@ def check_patient(p, cfg: dict, folder: Optional[Path], ask=_ask_gemini) -> tupl
         return problems, notes
 
     try:
-        card = read_card(card_path, key, opts.get("gemini_model", "gemini-2.5-flash"), ask=ask)
+        card = read_card(card_path, key, opts.get("gemini_model", "gemini-3.5-flash-lite"), ask=ask)
     except Exception as e:
         problems.append(str(e))
         return problems, notes

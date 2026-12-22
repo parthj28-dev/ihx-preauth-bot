@@ -1,177 +1,274 @@
 # IHX Pre-Auth Bot
 
-Fills new-admission pre-authorisations on the **IHX provider portal** (provider.ihx.in) for Yeshasvini cataract cases. It does all the typing and clicking, then **stops before Submit** so a person checks the form and submits it themselves.
+Fills Yeshasvini pre-authorisation forms on the IHX portal (provider.ihx.in). It types the patient's details, picks the dates, fills the treatment and package, and uploads the documents. **It never submits.** A person checks the form and clicks Submit.
 
-Built with Python and [Playwright](https://playwright.dev/python/). It runs on Windows with Google Chrome.
+No programming knowledge is needed. Follow the steps in order. The short version is in `START HERE.txt`.
 
----
-
-## What it does
-
-For each patient in `patients.xlsx`, the bot:
-
-1. Opens **New Admission** and selects the payer (**Yeshasvini_2026**)
-2. Searches the patient's **URN**, clicks the card whose name matches exactly, and confirms **Proceed**
-3. **Member Details:** mobile, district, Aadhaar
-4. **Treatment Details:** admission and discharge date and time (in IHX's calendar), line of treatment, treatment, diagnosis, treatment details, doctor name, reg no. and mobile
-5. **Bill Details:** package (default `2A.S3.00029`, cataract with foldable IOL)
-6. **Documents:** uploads every file in the patient's folder, with a remark
-7. **Stops before Submit.** The Submit button gets a red outline. You check the form, click Submit yourself, and tell the bot whether you submitted it.
-
-## Features
-
-- **Never submits on its own.** The bot is blocked in code from pressing IHX's Submit or Save to draft. A person always makes the final click.
-- **Never picks the wrong patient.** Family members share a URN, so the bot only clicks a card whose name matches exactly (capitals and spacing don't matter). If nothing matches, it asks you.
-- **Checks the data before starting:** 10-digit mobile, 12-digit Aadhaar, discharge after admission, documents folder present, no file over 15 MB. Rows with problems are marked `CHECK DATA` with the reason, and aren't sent.
-- **Asks for help instead of guessing.** If a step can't be done, it names the step and the reason. You do that step in the browser and it carries on.
-- **Logs in once a day.** It keeps its own Chrome window logged in between runs, so there's no repeated login or OTP.
-- **No commands to type.** Double-click files, or a launcher window with one tile per doctor.
-- **Tracking:** each patient's result is written to `patients.xlsx` (status column) and `results.csv`. Submitted patients aren't run again.
-- **Test mode:** a dry run that fills every tab but uploads nothing.
-- **Built-in diagnosis:** if IHX changes its website, `diagnose.py` records the page so the bot can be fixed quickly.
+**Contents**
+1. [What you need](#1-what-you-need)
+2. [Download the bot](#2-download-the-bot)
+3. [Install it (first time only)](#3-install-it-first-time-only)
+4. [Add your doctors](#4-add-your-doctors)
+5. [Turn on Aadhaar card reading (optional)](#5-turn-on-aadhaar-card-reading-optional)
+6. [Add a patient](#6-add-a-patient)
+7. [Run the bot](#7-run-the-bot)
+8. [Logging in to IHX](#8-logging-in-to-ihx)
+9. [Results](#9-results)
+10. [Messages and how to fix them](#10-messages-and-how-to-fix-them)
+11. [Updating or moving the bot](#11-updating-or-moving-the-bot)
+12. [Privacy](#12-privacy)
+13. [Not tested yet](#13-not-tested-yet)
+14. [For developers](#14-for-developers)
 
 ---
 
-## Setup guide (one time, about 15 minutes)
+## 1. What you need
 
-### 1. Install Python
-1. Download **Python 3.12** from [python.org/downloads](https://www.python.org/downloads/).
-2. Run the installer. On the first screen, **tick "Add python.exe to PATH"**, then click **Install Now**.
-
-### 2. Get the bot
-1. On this page, click the green **Code** button, then **Download ZIP**.
-2. Unzip it somewhere permanent, for example `D:\ihx_bot`. Keep using this folder; don't unzip a fresh copy over it later, or you'll lose your saved login and patient sheet.
-
-### 3. Install what the bot needs
-Double-click **`setup.bat`** in the folder and wait until it says "Press any key". It installs the Python packages and the Chrome driver.
-
-### 4. Check the settings
-Open **`config.yaml`** with Notepad and check:
-
-| Setting | What to put |
+| Item | Notes |
 |---|---|
-| `portal_url` | Already set to `https://provider.ihx.in/claims/in-patient` |
-| `docs_root` | The folder holding one sub-folder per patient, e.g. `'D:\PREAUTH'` (keep the single quotes) |
-| `defaults` | The usual payer, diagnosis, package, remark and doctor, used when a cell in the sheet is blank |
+| Windows 10 or 11 computer | With internet. A hospital computer may need the IT team to allow installing Python. |
+| IHX login | Username, password, and the phone that receives the OTP |
+| Patient details | URN, name as on IHX, mobile, district, Aadhaar number, dates, eye, doctor |
+| Patient documents | Aadhaar card, pre-auth form, pre-op report. PDF or photo, up to 15 MB each |
+| Excel | To fill the patient sheet |
+| Gemini key | Optional. Only for reading Aadhaar cards automatically |
 
-### 5. Add your doctors
-Open **`doctors.yaml`** and replace `SAMPLE DOCTOR` with your doctor's name, reg no. and mobile. You can also do this later with **Add doctor** in the launcher.
+Setup installs Python, the bot's libraries and Google Chrome if they are missing.
 
-### 6. Prepare patients
-Open **`patients.xlsx`**:
-- Delete the made-up `SAMPLE PATIENT` row.
-- Add one row per patient. Red headers are required; blue ones are optional and fall back to `config.yaml`.
-- Format the URN and Aadhaar columns as **Text**, or Excel will change long numbers.
-- Dates: `DD/MM/YYYY HH:MM` (24-hour), e.g. `02/12/2026 16:17`.
-- `doctor_name` must be filled in; rows without a doctor never run.
-- Save and close Excel before running the bot.
+## 2. Download the bot
 
-Put each patient's documents (Aadhaar, pre-auth form, pre-op photo) in `docs_root\<PATIENT NAME>\`. For a different folder name, put it in the `docs_folder` column.
+**If you were sent a zip file,** save it and go to "Unzip" below.
 
----
+**From GitHub:** sign in to GitHub, open this page, check that the right branch is selected at the top left, then click the green **Code** button and **Download ZIP**. If GitHub says the page doesn't exist, your account hasn't been given access to this private repository.
 
-## Running it
+**Unzip:** right-click the zip, choose **Extract All**, and pick a permanent place such as Documents. Don't run the bot from inside the zip, and don't put it in a shared or cloud-synced folder, because it will hold patient details.
 
-Double-click one of these in the folder:
+## 3. Install it (first time only)
 
-| File | What it does |
+1. Open the extracted folder, the one that contains `START HERE.txt`.
+2. Double-click **`1 SETUP - first time only`**.
+3. If Windows shows a blue "Windows protected your PC" box, click **More info**, then **Run anyway**.
+4. Wait 5 to 10 minutes. If Windows asks for permission to install something, click **Yes**.
+5. When you see **SETUP FINISHED**, press any key.
+
+If setup opens the Python website instead, it couldn't install Python by itself:
+1. Click the download button and open the downloaded file.
+2. On its first screen, **tick "Add python.exe to PATH"**, then click **Install Now**.
+3. Double-click `1 SETUP - first time only` again.
+
+## 4. Add your doctors
+
+1. Double-click **`launcher.bat`** and click **Add doctor**.
+2. Enter the name without "Dr.", the registration number and the mobile number, then **Save**.
+3. Repeat for each doctor. If "Sample Doctor" is in the list, select it, click **Edit**, then **Remove**.
+4. Close the window.
+
+The bot then fills the registration number and mobile by itself whenever that doctor's name is in the patient sheet.
+
+## 5. Turn on Aadhaar card reading (optional)
+
+Without this, the bot still checks that the Aadhaar number typed in the sheet is a valid one. With it, Google Gemini also reads the card in the patient's folder, and the bot stops if its number or name differs from the sheet.
+
+1. Go to [aistudio.google.com](https://aistudio.google.com), sign in, click **Get API key**, then **Create API key**, and copy it.
+2. Open **`gemini_key.txt`** in the bot's folder. It is blank.
+3. Paste only the key: no quotes, no spaces, no other words. Save and close.
+
+It switches on by itself once the key is there. To switch it off, make the file blank again.
+
+- Keys start with `AQ.` or, for older ones, `AIza`. Both are fine.
+- Use the organisation's own paid key for real patients. On Google's free tier, what you send may be used to improve Google's products.
+- Never share the key, put it in a chat, or upload it to GitHub.
+
+## 6. Add a patient
+
+### Fill the sheet
+Open **`patients.xlsx`** and fill one row per patient. **Red** columns must be filled. **Blue** ones can stay blank.
+
+| Column | What to type | Example |
+|---|---|---|
+| `urn` | The 16-digit number searched on IHX | 1234567890123456 |
+| `patient_name` | Exactly as IHX shows it | SAMPLE PATIENT |
+| `mobile` | 10 digits | 9000000000 |
+| `district` | As in the IHX list | Mysore |
+| `aadhaar` | 12 digits. May be blank if card reading is on | |
+| `admission_dt`, `discharge_dt` | DD/MM/YYYY HH:MM, 24-hour clock | 02/12/2026 16:17 |
+| `diagnosis` | Pick the LEFT or RIGHT eye from the drop-down | CATARACT IN RIGHT EYE |
+| `doctor_name` | The treating doctor | |
+| `package_code` | Blank means `2A.S3.00029` (cataract with foldable lens) | |
+| `treatment_details` | Blank means the same text as `diagnosis` | |
+| `docs_folder` | Only if the documents folder isn't named like the patient | |
+| `status` | Leave blank. The bot fills it | |
+
+Row 2 is a made-up example marked SKIP. Delete it, or type over it and clear its status.
+
+**Always check the eye against the papers.** The bot can't know if the wrong eye was chosen.
+
+**Save and close Excel** before starting the bot.
+
+### Add the documents
+1. Open the **`PATIENT DOCUMENTS`** folder.
+2. Make a folder named exactly like `patient_name`.
+3. Put the patient's files in it. Put **"aadhaar"** in the Aadhaar card's file name, for example `aadhaar card.pdf`.
+
+Every file in that folder is uploaded to IHX, so keep only the right ones there.
+
+## 7. Run the bot
+
+| Double-click | What it does |
 |---|---|
-| `0 Check patients only (no IHX).bat` | Runs every data, document and Aadhaar check and lists which patients are ready. IHX isn't opened. |
-| `1 Test run - one patient, no upload.bat` | Asks for a URN, fills that patient's form slowly with a pause after each section, and uploads **nothing**. Use it to check the bot or demo it. |
-| `2 Run one patient.bat` | Asks for a URN, fills the form, uploads the documents, and pauses after each section. Use it for the first real cases. |
-| `3 Run all patients.bat` | Works through every pending patient, stopping before Submit on each one. |
-| `launcher.bat` | A window with one tile per doctor and buttons instead of typing (see below). |
+| **`2 CHECK PATIENTS - IHX not opened`** | Checks every pending patient's details and documents, and says who is ready |
+| **`3 PRACTICE RUN - nothing uploaded`** | Fills the form slowly without uploading documents. For learning. **Don't click Submit after it** |
+| **`4 START BOT`** | The real run, with documents |
 
-**First run of the day:** the bot opens its own Chrome window on IHX, separate from your normal Chrome. **Log in there, with the OTP, and leave that window open.** Later runs reuse it without logging in. If Chrome doesn't open by itself, double-click `start_chrome.bat`.
+**Steps for a real run**
+1. Double-click **`2 CHECK PATIENTS`**. Fix anything marked `NOT RUN` and run it again until the patient is listed as ready.
+2. Double-click **`4 START BOT`**. IHX opens in the bot's Chrome window. Log in if it asks.
+3. The black window shows a numbered list of pending patients. **Type the number and press Enter.** For several, type `1,3`; for all, type `A`. `R` reloads the sheet and `Q` quits.
+4. The bot fills one section and stops. Check that section in Chrome, then press **Enter** in the black window to go on.
+5. If it says **NEEDS YOU**, do that one step yourself in Chrome, then press **Enter**. Or type `s` to skip the patient, `q` to stop.
+6. At the end, the submit button gets a red outline. Check the name, eye, dates, doctor, package and documents.
+7. **Click Submit in Chrome yourself.**
+8. In the black window, type `d` if you submitted it or `s` if you didn't, then press Enter.
 
-**While it runs:**
-- After each section (in test and one-patient runs), check the browser, then press **Enter** in the black window.
-- **NEEDS YOU** means the bot couldn't do a step. Do that step by hand in the browser and press Enter. Type `s` to skip the patient or `q` to stop.
-- At the end, check all three tabs and the documents, **click Submit in the browser yourself**, then type `d`. Type `s` if you didn't submit.
+Don't click or type in the bot's Chrome window while it is filling a section.
 
-### The launcher
-Double-click **`launcher.bat`**:
-- Click a **doctor tile** to see their pending patients, with a Check column showing **Ready** or what's wrong.
-- Choose a mode (**Watch slowly**, **Check each section**, or **Run normally**) and click **Start**.
-- When the bot needs you, a blue bar appears with buttons: **Continue**, **Skip patient**, **I clicked Submit**.
-- **Desktop shortcut** creates an icon that opens the launcher straight on that doctor.
+IHX may keep a draft for a practice run or a run you stopped. Delete those drafts in IHX if you don't need them.
 
-### Advanced: command line
-`run.bat` takes options, for example: `run.bat --slow --no-upload --only <URN>`
+## 8. Logging in to IHX
 
-| Option | Meaning |
+- The bot uses its **own Chrome window**, separate from your normal Chrome. It opens by itself when you start the bot.
+- Log in there once, with the OTP. The bot waits up to 10 minutes, then carries on by itself.
+- **Leave that window open.** The next run uses the same window, so you don't log in again. You can minimise it.
+- You need to log in again if the window is closed, the computer restarts, or IHX logs you out by itself.
+- To open the window without running the bot, double-click `start_chrome.bat`.
+
+## 9. Results
+
+- The **`status`** column in `patients.xlsx`:
+  - `SUBMITTED`: you told the bot it was submitted. It won't be run again.
+  - `SKIPPED`: not submitted. It stays in the list.
+  - `CHECK DATA`: something needs fixing. It stays in the list.
+- **`results.csv`**: a log of every patient, with the time and the reason.
+
+To run a submitted patient again, clear their status cell.
+
+## 10. Messages and how to fix them
+
+**Setup and Chrome**
+
+| Message | What to do |
 |---|---|
-| `--only <URN>` | Run just this patient |
-| `--doctor <key>` | Run only this doctor's patients (key from `doctors.yaml`) |
-| `--slow` | Slow, visible clicks and a pause after every section |
-| `--step` | Pause after every section at normal speed |
-| `--no-upload` | Dry run: skip the documents step |
+| The bot is not set up on this computer yet | Double-click `1 SETUP - first time only` |
+| SETUP DID NOT FINISH | Check the internet and run setup again. On an office network, ask IT to allow `pypi.org` and `files.pythonhosted.org` |
+| The bot's Chrome window didn't open | Close the Chrome window the bot opened earlier and start again. Check that Google Chrome is installed |
+| Not logged in yet | Log in in the bot's Chrome window, then start the bot again |
 
----
+**Patient details**
 
-## Using Yeshasvini's claim report as the patient list
-Set `data_source: yeshasvini_report` in `config.yaml`, and `yeshasvini_report: path:` to the report (the 98-column Excel from Yeshasvini).
-
-| Report column | Used for |
+| Message | What to do |
 |---|---|
-| Card Number (16 digits) | Typed into IHX's "URN No." search |
-| URN (10 digits) | Checked against the member IHX opens |
-| Patient Name, Patient Contact No, Memeber District | Patient card, mobile, district |
-| Date Of Admission / Date Of Discharge | Dates. The report has no times, so `yeshasvini_report: times` is used |
-| Package Code | Package |
-| Approval Remarks / Procedure Name | Eye side, giving the diagnosis "CATARACT IN RIGHT EYE" |
+| No pending patients | Add a row to `patients.xlsx`. Check that its `status` cell is blank, then save |
+| Couldn't read the patient list | Close Excel. The message names the row and cell if a date is wrong |
+| couldn't write status to the Excel file | Close Excel next time. The result is still in `results.csv` |
+| URN / mobile looks wrong, or is not 10 digits | Correct the number in the sheet |
+| Aadhaar ... is not a valid Aadhaar number | A digit is wrong. Copy it again from the card. A 16-digit number is the VID, not the Aadhaar |
+| diagnosis is blank / doctor name is blank | Fill that cell. The bot never guesses the eye or the doctor |
+| discharge is not after admission | Correct the dates |
 
-Not in the report: **Aadhaar** (read from the card with `aadhaar_check`), **doctor** (from `doctors.yaml` / the launcher) and **documents** (the patient's folder). Diagnosis, eye side and package are never taken from the defaults for this source. A row that doesn't say which eye stops instead of guessing.
+**Documents and Aadhaar card**
 
-## Aadhaar checks
-The Aadhaar logic is taken from the ECHS bot (`card_extract.py`). Like there, the AI's answer is never trusted as-is: every number is checked again in code.
+| Message | What to do |
+|---|---|
+| the documents folder was missing, so it was created | Put the patient's files in that folder and start again |
+| no uploadable files | The folder is empty, or has file types IHX doesn't take. Use PDF, JPG or PNG |
+| over 15 MB | Scan again at lower quality, or split the file |
+| no Aadhaar card file in the patient's folder | Rename the card so its name contains "aadhaar" |
+| Aadhaar in the sheet differs from the card | Check both. It may be another person's card |
+| name on the Aadhaar card doesn't match | Check that it's the right patient. If only the spelling differs, see below |
+| Gemini error 400 or 401 | The key is wrong or incomplete. Create a new one and paste it into `gemini_key.txt` |
+| Gemini error 403 | This key isn't allowed. Create a new one |
+| Gemini error 404 | Google retired the model. Put a current Flash-Lite model name in `gemini_model` in `config.yaml` |
+| Gemini couldn't read the card | Check the internet and use a clearer scan. To carry on without card reading, make `gemini_key.txt` blank |
 
-**Always on, no AI:** the Aadhaar in `patients.xlsx` must be a real Aadhaar number: 12 digits, not starting with 0 or 1, and passing UIDAI's checksum (Verhoeff). A typo in any one digit, or two swapped digits, is caught before IHX is opened.
+If the card's spelling is really different for the right patient, open `config.yaml` in Notepad and set `block_on_name_mismatch: false`. The bot then warns instead of stopping.
 
-**With Gemini (`read_card_with_ai: true` in `config.yaml`):** the bot reads the Aadhaar card in each patient's folder (a PDF or photo with "aadhar"/"aadhaar" in its name) and stops the patient if:
-- no valid Aadhaar can be read from the card (a misread digit fails the checksum; a 16-digit VID is rejected)
-- the card's number differs from the sheet
-- the card's name doesn't match the sheet (spacing and initials are allowed; a missing word, as with family members, is not)
-- there's no Aadhaar card in the folder (`card_required`)
+**While filling the form**
 
-If the sheet's Aadhaar is blank, it's taken from the card. If Gemini thinks the card looks edited, the bot warns, or stops if `block_on_edit_signs: true`. Messages only ever show the last 4 digits.
+| Message | What to do |
+|---|---|
+| cards exactly named ... pick the right one by hand | The name in the sheet isn't exactly the name on IHX, or two people share it. Click the right card, then press Enter |
+| Next is greyed out. IHX says ... | Fix the field IHX names, then press Enter |
+| dates picked, but the times need you | Set the two times in the calendar, click OK and Apply, then press Enter |
+| Any other NEEDS YOU | Do that step by hand and press Enter |
 
-**Gemini key:** set the `GEMINI_API_KEY` environment variable, or paste the key alone into a file `gemini_key.txt` in this folder. It's in `.gitignore`, so it's never committed. Use a company key for real patient documents.
+If the bot gets stuck at the same step every time, IHX has probably changed its page. See [For developers](#14-for-developers). Patients can still be finished by doing that step by hand.
 
-**Test it without touching IHX:** double-click `0 Check patients only (no IHX).bat` (or `run.bat --check-only`). It runs every check and lists which patients are ready.
+## 11. Updating or moving the bot
 
-To check the logic itself: `python test_aadhaar.py`. It needs no key or internet.
+**Updating to a new version**
+1. Extract the new version into a new folder.
+2. Copy these from the old folder into the new one: `patients.xlsx`, `doctors.yaml`, `gemini_key.txt`, `results.csv`, `PATIENT DOCUMENTS` and `browser_profile`. Close the bot's Chrome window first.
+3. Run `1 SETUP - first time only` in the new folder.
+4. When the new version works, delete the old folder.
 
-## Results
-- **`patients.xlsx`** status column: `SUBMITTED` rows aren't run again. `SKIPPED` and `CHECK DATA` rows run again next time, once fixed.
-- **`results.csv`**: every patient, with time, status and reason.
-- The first line of every run shows the bot's version, e.g. `IHX bot 21 Dec, v10`.
+Don't copy the old `bot.py`, `config.yaml` or the `.venv` folder.
 
-## If the bot gets stuck
-Leave the IHX page exactly as it is. In the folder, click the address bar, type `cmd`, press Enter, and run:
+**Moving the folder:** delete the `.venv` folder inside it, then run setup again.
 
-```
-python diagnose.py
-```
+**Another computer:** repeat this guide from step 2. Each computer needs its own setup and login.
 
-It only reads the page and changes nothing. It saves `diagnose.txt`, `diagnose.png` and `diagnose_calendar.html`. Send those along with a screenshot of the bot window.
+**Removing the bot:** delete the folder. That also removes the patient details, documents and saved login in it.
 
-For a pop-up that closes when you switch windows (like the calendar's time box), run `python diagnose.py 15`, switch to Chrome within 15 seconds, open the pop-up, and wait.
+## 12. Privacy
 
-## Files
+- Patient details, documents and results stay in this folder on your computer. They go only to IHX and, if card reading is on, the Aadhaar card goes to Google Gemini.
+- The folder also holds a saved IHX login in `browser_profile`. **Don't zip, email or share a folder that has been used.** Share a fresh download.
+- Messages show only the last 4 digits of Aadhaar numbers.
+- Delete a patient's documents folder when your hospital's rules say it's no longer needed.
+- Never upload patient data or a filled `gemini_key.txt` to GitHub.
+
+## 13. Not tested yet
+
+Watch these closely the first time and check the result yourself:
+
+- **Uploading documents on the live IHX site.** Live runs so far left this step out.
+- **Reading an Aadhaar card with a real Gemini key.** Tested only with a stand-in.
+- **Setup on a real Windows computer.** The files were tested in a Windows emulator.
+
+Do the first real patients with someone who knows how to file a pre-auth by hand.
+
+## 14. For developers
+
+Python 3.10+ and [Playwright](https://playwright.dev/python/), attached over CDP (port 9222) to a separate Chrome profile.
 
 | File | Purpose |
 |---|---|
-| `bot.py` | The bot |
-| `data_source.py` | Reads and checks `patients.xlsx` |
-| `launcher.py` | The doctor-tile window |
-| `diagnose.py` | Read-only page check for fixing the bot |
-| `aadhaar_check.py` | Aadhaar number checks and Gemini card reading |
-| `test_aadhaar.py` | Tests for the Aadhaar checks (no key needed) |
-| `config.yaml` | Settings and defaults |
-| `doctors.yaml` | Doctors shown in the launcher |
-| `patients.xlsx` | Patient list (template) |
-| `*.bat` | Double-click shortcuts |
+| `bot.py` | Main program: checks, patient menu, form filling |
+| `data_source.py` | Reads patients from Excel or Yeshasvini's claim report |
+| `aadhaar_check.py` | Aadhaar checksum, name matching, Gemini card reading |
+| `test_aadhaar.py` | Tests for the Aadhaar checks. No key or internet needed |
+| `launcher.py` | Window with one tile per doctor |
+| `diagnose.py` | Records the current IHX page so a broken step can be fixed |
+| `config.yaml` | Settings |
+| `doctors.yaml` | Doctors' names, registration numbers and mobiles |
+| `_python.bat` | Finds the Python that setup installed |
 
-## Privacy
-Patient sheets, documents, the saved Chrome login (`browser_profile`) and logs stay on your computer. Don't commit them to this repository; `.gitignore` already excludes them.
+**Options:** `run.bat` passes these on.
+
+| Option | Meaning |
+|---|---|
+| `--pick` | Choose patients from a numbered list |
+| `--only <URN>` | Run one patient |
+| `--doctor <key>` | Run one doctor's patients, using the key in `doctors.yaml` |
+| `--step` | Pause after every section |
+| `--slow` | Slow clicks, and pause after every section |
+| `--no-upload` | Leave out the documents step |
+| `--check-only` | Run the checks without opening IHX |
+
+**When IHX changes its page:** leave the page where the bot stopped and run `.venv\Scripts\python.exe diagnose.py` in a command window. It only reads the page, and saves `diagnose.txt`, `diagnose.png` and `diagnose_calendar.html`. For a pop-up that closes when you switch windows, add `15` for a 15-second countdown. These files can contain patient details, so don't share them outside the team.
+
+**Safety rule to keep:** `IHX.NEVER` in `bot.py` stops the bot pressing `submit-new-admission` or `save-to-draft`. The header button labelled "Next" is IHX's real submit button.
+
+**Using Yeshasvini's claim report as the patient list:** set `data_source: yeshasvini_report` and its `path` in `config.yaml`. The 16-digit Card Number is used for the search, and the 10-digit URN to check the member. The report has no Aadhaar, doctor or times. Set `doctor_name` under `defaults`, and the times under `yeshasvini_report`. The eye is read from the approval remarks, and the bot stops if it isn't there.
+
+**The Gemini key and git:** `gemini_key.txt` is tracked as a blank file so that new users can see where the key goes. After cloning, run `git update-index --skip-worktree gemini_key.txt` so that a filled-in key can't be committed.

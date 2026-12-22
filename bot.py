@@ -12,6 +12,7 @@ import argparse
 import csv
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -25,7 +26,7 @@ from data_source import Patient, get_patients, validate
 import aadhaar_check
 
 HERE = Path(__file__).parent
-VERSION = "21 Dec, v10"
+VERSION = "22 Dec, v12"
 
 
 class SkipPatient(Exception):
@@ -238,13 +239,22 @@ class IHX:
 
     # ---------- the flow from the recording ----------
     def wait_for_login(self):
-        self.page.goto(self.cfg["portal_url"])
         btn = self.page.get_by_role("button", name="New Admission")
+        # Someone may be typing the password or OTP right now: don't reload an IHX
+        # login page under them. Only go to the portal if we're somewhere else.
+        on_login_page = "ihx.in" in self.page.url and "/claims" not in self.page.url
+        if not on_login_page:
+            self.page.goto(self.cfg["portal_url"])
         try:
             btn.wait_for(state="visible", timeout=8000)
         except PWTimeout:
-            print("\nPlease log in to IHX in the browser window that just opened.")
-            btn.wait_for(state="visible", timeout=5 * 60 * 1000)
+            print("\nPlease log in to IHX in the bot's Chrome window. "
+                  "The bot carries on by itself once you're in (it waits 10 minutes).", flush=True)
+            deadline = time.time() + 600
+            while time.time() < deadline and not btn.is_visible():
+                time.sleep(1)
+            if not btn.is_visible():
+                sys.exit("Not logged in yet. Log in in the Chrome window, then start the bot again.")
         print("Logged in.")
 
     def open_new_admission(self, p: Patient):
@@ -510,33 +520,72 @@ def open_bot_chrome(cfg: dict, port: int) -> bool:
     return True
 
 
-def connect_bot_chrome(pw, cfg: dict, port: int, slow: int, wait_s: int = 40):
-    """Use the bot's Chrome window if it's open; if not, open it and wait for it."""
-    url = f"http://127.0.0.1:{port}"
-    try:
-        return pw.chromium.connect_over_cdp(url, slow_mo=slow)
-    except Exception:
-        pass
-    if not open_bot_chrome(cfg, port):
-        sys.exit("Couldn't find the bot's Chrome window. Double-click start_chrome.bat, "
-                 "log in to IHX there, leave it open, then run the bot again.")
-    print("Opening the bot's Chrome window. Log in to IHX there if it asks.", flush=True)
-    for _ in range(wait_s):
-        time.sleep(1)
+def chrome_is_open(port: int) -> bool:
+    with socket.socket() as s:
+        s.settimeout(1)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def ensure_bot_chrome(cfg: dict, port: int, wait_s: int = 40) -> None:
+    """Make sure the bot's Chrome window is open; leaves it alone if it already is."""
+    if chrome_is_open(port):
+        return
+    print("Opening IHX in the bot's Chrome window. Log in there if it asks, and leave it open.", flush=True)
+    if open_bot_chrome(cfg, port):
+        for _ in range(wait_s):
+            time.sleep(1)
+            if chrome_is_open(port):
+                return
+    sys.exit("The bot's Chrome window didn't open. Check that Google Chrome is installed, "
+             "close any Chrome window the bot opened earlier, and try again.")
+
+
+def connect_bot_chrome(pw, cfg: dict, port: int, slow: int):
+    ensure_bot_chrome(cfg, port)
+    return pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", slow_mo=slow)
+
+
+# ---------- choosing patients ----------
+def pick_patients(load) -> list[Patient]:
+    """Numbered list of pending patients, so nobody has to type a URN."""
+    while True:
         try:
-            return pw.chromium.connect_over_cdp(url, slow_mo=slow)
-        except Exception:
+            patients = load()
+        except Exception as e:
+            patients = None
+            print(f"\nCouldn't read the patient list: {e}")
+        if patients:
+            print("\nPending patients:\n")
+            for i, p in enumerate(patients, 1):
+                print(f"  {i:>2}. {p.patient_name}   URN {p.urn}")
+                print(f"      {p.diagnosis or 'NO DIAGNOSIS'}   {p.package_code}   Dr. {p.doctor_name or 'NOT SET'}"
+                      f"   admission {p.admission_dt:%d %b %Y %I:%M %p}")
+            print("\nType a number and press Enter (several: 1,3).  A = all   R = reload the sheet   Q = quit")
+        else:
+            if patients is not None:
+                print("\nNo pending patients. Add them to patients.xlsx, save it, then type R.")
+            print("\nR = reload the sheet   Q = quit")
+        try:
+            a = input("> ").strip().lower()
+        except EOFError:
+            sys.exit(0)
+        if a == "q":
+            sys.exit(0)
+        if a == "r" or not patients:
             continue
-    sys.exit("Chrome didn't open. Double-click start_chrome.bat, then run the bot again.")
+        if a in ("a", "all"):
+            return patients
+        nums = re.findall(r"\d+", a)
+        if nums and re.fullmatch(r"[\d\s,]+", a) and all(1 <= int(n) <= len(patients) for n in nums):
+            return [patients[n - 1] for n in dict.fromkeys(int(n) for n in nums)]
+        print(f"Please type a number from 1 to {len(patients)}, or A, R or Q.")
 
 
 # ---------- documents ----------
 def patient_folder(p: Patient, cfg: dict) -> Path:
     """docs_root/<patient name> (or the docs_folder column), matched without caring about case."""
     root = Path(cfg["docs_root"])
-    folder = Path(p.docs_folder) if p.docs_folder else root / p.patient_name
-    if not folder.is_absolute():
-        folder = root / folder
+    folder = root / (p.docs_folder or p.patient_name)  # a full path in docs_folder wins over root
     if not folder.exists() and root.exists():
         hits = [d for d in root.iterdir() if d.is_dir() and d.name.upper() == folder.name.upper()]
         if hits:
@@ -547,6 +596,11 @@ def patient_folder(p: Patient, cfg: dict) -> Path:
 def find_documents(p: Patient, cfg: dict) -> list[Path]:
     folder = patient_folder(p, cfg)
     if not folder.exists():
+        root = Path(cfg["docs_root"])
+        if not root.is_absolute() and not p.docs_folder:  # the bot's own folder: safe to create
+            folder.mkdir(parents=True, exist_ok=True)
+            raise FileNotFoundError(f"the documents folder was missing, so it was created: {folder.resolve()} "
+                                    "- put the patient's documents in it")
         raise FileNotFoundError(f"no documents folder {folder}")
     exts = {e.lower() for e in cfg["allowed_extensions"]}
     max_b = cfg.get("max_file_mb", 15) * 1024 * 1024
@@ -597,6 +651,7 @@ def main():
     ap.add_argument("--config", default=str(HERE / "config.yaml"))
     ap.add_argument("--step", action="store_true", help="pause after every section")
     ap.add_argument("--only", help="run just this URN")
+    ap.add_argument("--pick", action="store_true", help="choose patients from a numbered list")
     ap.add_argument("--doctor", help="run only this doctor's patients, with their details (doctors.yaml)")
     ap.add_argument("--check-only", action="store_true",
                     help="run the data, document and Aadhaar checks, then stop without opening IHX")
@@ -606,6 +661,7 @@ def main():
                     help="first real case: slow clicks + pause after every section")
     args = ap.parse_args()
 
+    print(f"IHX bot {VERSION}", flush=True)
     cfg = yaml.safe_load(open(args.config, encoding="utf-8"))
     if args.no_upload:
         cfg["no_upload"] = True
@@ -628,7 +684,11 @@ def main():
                 d[k] = str(doc[k])
         print(f"Doctor: Dr. {doc['name']}", flush=True)
 
-    patients = get_patients(cfg)
+    # open IHX straight away, so logging in can happen while the patient is being chosen
+    if cfg.get("attach_to_open_chrome", False) and not args.check_only:
+        ensure_bot_chrome(cfg, int(cfg.get("debug_port", 9222)))
+
+    patients = pick_patients(lambda: get_patients(cfg)) if args.pick else get_patients(cfg)
     if args.doctor:
         # only rows that name this doctor; rows with no doctor are never guessed
         unnamed = [p for p in patients if not p.doctor_name]
@@ -639,12 +699,21 @@ def main():
                     and doctor_key(p.doctor_name) == doctor_key(doc["name"])]
         for p in patients:  # same spelling on every form, from doctors.yaml
             p.doctor_name = doc["name"]
+    # reg no. and mobile come from doctors.yaml for the doctor named in the row, never someone else's
+    known = {doctor_key(d["name"]): d for d in load_doctors(HERE / "doctors.yaml")}
+    for p in patients:
+        d = known.get(doctor_key(p.doctor_name)) if p.doctor_name else None
+        if d:
+            p.doctor_reg_no = p.doctor_reg_no or str(d.get("reg_no") or "")
+            p.doctor_mobile = p.doctor_mobile or str(d.get("mobile") or "")
     if args.only:
         patients = [p for p in patients if p.urn == args.only]
     ok = []
     total = len(patients)
-    if (cfg.get("aadhaar_check") or {}).get("read_card_with_ai"):
+    if patients and aadhaar_check.ai_enabled(cfg):
         print("Reading Aadhaar cards with Gemini...", flush=True)
+    elif patients:
+        print("Aadhaar card reading is off (no Gemini key); checking the number in the sheet only.", flush=True)
     for p in patients:
         folder = patient_folder(p, cfg)
         problems, notes = aadhaar_check.check_patient(p, cfg, folder if folder.exists() else None)
@@ -669,8 +738,9 @@ def main():
             print(f"  ready: {p.patient_name}  URN {p.urn}  Aadhaar {aadhaar_check.masked(p.aadhaar)}")
         return
     if not patients:
-        sys.exit("No pending patients found.")
-    print(f"IHX bot {VERSION}. {len(patients)} patient(s) to do.")
+        sys.exit("Nothing was run. Fix the problems above in patients.xlsx or the documents folder, then start again."
+                 if total else "No pending patients found.")
+    print(f"{len(patients)} patient(s) to do.")
 
     with sync_playwright() as pw:
         slow = 800 if args.slow else 0

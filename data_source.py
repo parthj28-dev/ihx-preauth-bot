@@ -109,6 +109,8 @@ class ExcelSource:
                 row_ref=f"Excel row {idx + 2}",
                 excel_row=idx + 2,
             )
+            # same wording in both boxes unless the sheet says otherwise
+            p.treatment_details = p.treatment_details or p.diagnosis
             out.append(p.apply_defaults(defaults))
         return out
 
@@ -240,7 +242,7 @@ def validate(p: Patient) -> list[str]:
         bad.append(f"doctor mobile '{p.doctor_mobile}' is not a 10-digit Indian mobile")
     for f in ("diagnosis", "treatment_details", "package_code", "doctor_name"):
         if not getattr(p, f):
-            bad.append(f"{f} missing (and no default in config.yaml)")
+            bad.append(f"{f.replace('_', ' ')} is blank in the sheet")
     for f in ("diagnosis", "treatment_details"):
         if 0 < len(getattr(p, f)) < 3:
             bad.append(f"{f} needs at least 3 letters")

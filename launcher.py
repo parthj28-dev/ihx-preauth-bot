@@ -2,7 +2,7 @@
 and answer its questions with buttons instead of typing in a console.
 
     pythonw launcher.py                       open on the first doctor
-    pythonw launcher.py --doctor dr-sample  open straight on one doctor
+    pythonw launcher.py --doctor sample-doctor  open straight on one doctor
 """
 from __future__ import annotations
 
