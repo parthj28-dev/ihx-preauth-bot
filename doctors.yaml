@@ -2,7 +2,7 @@
 # package_code / diagnosis / treatment_details / remarks are optional:
 # fill them only if this doctor's cases usually differ from config.yaml.
 doctors:
-  - key: dr-sample
+  - key: sample-doctor
     name: SAMPLE DOCTOR
     reg_no: "00000000000"
     mobile: ""

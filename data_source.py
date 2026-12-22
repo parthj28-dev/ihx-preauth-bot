@@ -61,7 +61,26 @@ def _clean(v) -> str:
 
 
 def _digits(v) -> str:
-    return "".join(ch for ch in _clean(v) if ch.isdigit())
+    return "".join(ch for ch in re.sub(r"\.0$", "", _clean(v)) if ch.isdigit())
+
+
+def phone10(v) -> str:
+    """10 digits, also accepting +91 or a leading 0. Anything else is returned as typed,
+    so validate() stops it: cutting an 11-digit typo to 10 digits would file a wrong number."""
+    d = _digits(v)
+    if len(d) == 12 and d.startswith("91") or len(d) == 11 and d.startswith("0"):
+        return d[-10:]
+    return d
+
+
+def eye_side(text: str) -> str:
+    """RIGHT, LEFT, BOTH, or "" when the text doesn't say."""
+    t = " " + re.sub(r"[^A-Z]", " ", str(text or "").upper()) + " "
+    right = re.search(r" (RIGHT|RT|RE|OD) ", t)
+    left = re.search(r" (LEFT|LT|LE|OS) ", t)
+    if right and left or re.search(r" (BOTH|BE|OU) ", t):
+        return "BOTH"
+    return "RIGHT" if right else "LEFT" if left else ""
 
 
 def _date(v, idx) -> datetime:
@@ -87,7 +106,7 @@ class ExcelSource:
             raise ValueError(f"{self.path} is missing columns: {', '.join(missing)}")
 
         if "status" in df.columns:  # skip rows already done
-            df = df[~df["status"].fillna("").str.upper().isin(["DONE", "SUBMITTED", "SKIP"])]
+            df = df[~df["status"].fillna("").str.strip().str.upper().isin(["DONE", "SUBMITTED", "SKIP"])]
 
         out = []
         for idx, r in df.iterrows():
@@ -96,7 +115,7 @@ class ExcelSource:
             p = Patient(
                 urn=_digits(r["urn"]),
                 patient_name=" ".join(_clean(r["patient_name"]).upper().split()),
-                mobile=_digits(r["mobile"])[-10:],
+                mobile=phone10(r["mobile"]),
                 district=_clean(r["district"]),
                 aadhaar=_digits(r["aadhaar"]),
                 admission_dt=_date(r["admission_dt"], idx),
@@ -105,10 +124,12 @@ class ExcelSource:
                     "line_of_treatment", "treatment", "diagnosis", "treatment_details",
                     "doctor_name", "doctor_reg_no", "room_type", "package_code",
                     "docs_folder", "remarks", "payer"]},
-                doctor_mobile=_digits(r.get("doctor_mobile"))[-10:],
+                doctor_mobile=phone10(r.get("doctor_mobile")),
                 row_ref=f"Excel row {idx + 2}",
                 excel_row=idx + 2,
             )
+            # same wording in both boxes unless the sheet says otherwise
+            p.treatment_details = p.treatment_details or p.diagnosis
             out.append(p.apply_defaults(defaults))
         return out
 
@@ -133,15 +154,6 @@ class YeshasviniReportSource:
     def __init__(self, path: str, times: dict):
         self.path = Path(path)
         self.times = times or {}
-
-    @staticmethod
-    def eye_side(text: str) -> str:
-        t = " " + re.sub(r"[^A-Z]", " ", str(text or "").upper()) + " "
-        right = re.search(r" (RIGHT|RT|RE|OD) ", t)
-        left = re.search(r" (LEFT|LT|LE|OS) ", t)
-        if right and left or re.search(r" (BOTH|BE|OU) ", t):
-            return "BOTH"
-        return "RIGHT" if right else "LEFT" if left else ""
 
     def get_patients(self, defaults: dict) -> list[Patient]:
         from openpyxl import load_workbook
@@ -174,7 +186,7 @@ class YeshasviniReportSource:
                 notes.append(f"report has no times; using {t_in} -> {t_out} from config.yaml")
                 doa, dod = at(doa, t_in), at(dod, t_out)
             pkg = _clean(get(r, "Package Code")).upper()
-            side = self.eye_side(get(r, "Approval Remarks")) or self.eye_side(get(r, "Procedure Name"))
+            side = eye_side(get(r, "Approval Remarks")) or eye_side(get(r, "Procedure Name"))
             what = self.PACKAGE_DIAGNOSIS.get(pkg, "")
             diagnosis = f"{what} IN {side} EYE" if what and side in ("LEFT", "RIGHT") else ""
             if not side:
@@ -190,7 +202,7 @@ class YeshasviniReportSource:
                 urn=card,
                 member_urn=_digits(get(r, "URN")),
                 patient_name=" ".join(_clean(get(r, "Patient Name")).upper().split()),
-                mobile=_digits(get(r, "Patient Contact No"))[-10:],
+                mobile=phone10(get(r, "Patient Contact No")),
                 district=_clean(get(r, "Memeber District")) or _clean(get(r, "Member District")),
                 aadhaar="",
                 admission_dt=doa, discharge_dt=dod,
@@ -240,11 +252,30 @@ def validate(p: Patient) -> list[str]:
         bad.append(f"doctor mobile '{p.doctor_mobile}' is not a 10-digit Indian mobile")
     for f in ("diagnosis", "treatment_details", "package_code", "doctor_name"):
         if not getattr(p, f):
-            bad.append(f"{f} missing (and no default in config.yaml)")
+            bad.append(f"{f.replace('_', ' ')} is blank in the sheet")
     for f in ("diagnosis", "treatment_details"):
         if 0 < len(getattr(p, f)) < 3:
             bad.append(f"{f} needs at least 3 letters")
+    side = eye_side(p.diagnosis)
+    if p.diagnosis and not side:
+        bad.append(f"diagnosis '{p.diagnosis}' doesn't say LEFT or RIGHT eye")
+    elif side and eye_side(p.treatment_details) not in ("", side):
+        bad.append(f"diagnosis says {side} eye but treatment details says {eye_side(p.treatment_details)}")
+    if abs((p.admission_dt - datetime.now()).days) > 365:
+        bad.append(f"admission date {p.admission_dt:%d %b %Y} is more than a year from today")
+    if p.doctor_name.upper().replace("DR.", "").strip() == "SAMPLE DOCTOR":
+        bad.append("the doctor is still the made-up SAMPLE DOCTOR")
     return bad
+
+
+def date_warnings(p: Patient) -> list[str]:
+    """Unusual but possible: shown to the person, never a stop."""
+    out = []
+    if abs((p.admission_dt - datetime.now()).days) > 30:
+        out.append(f"CHECK: admission {p.admission_dt:%d %b %Y} is more than 30 days from today")
+    if (p.discharge_dt - p.admission_dt).days > 7:
+        out.append(f"CHECK: the stay is {(p.discharge_dt - p.admission_dt).days} days long")
+    return out
 
 
 def get_patients(cfg: dict) -> list[Patient]:

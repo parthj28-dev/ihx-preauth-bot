@@ -21,8 +21,10 @@ profile_dir: "browser_profile"
 data_source: "excel"
 excel_path: "patients.xlsx"
 
-# Root folder holding one sub-folder per patient (e.g. D:\PREAUTH\PATIENT NAME\)
-docs_root: 'D:\PREAUTH'
+# Folder holding one sub-folder per patient, named exactly like the patient.
+# 'PATIENT DOCUMENTS' is inside the bot's own folder. To use another place, write
+# the full path in single quotes, e.g. 'D:\PREAUTH'
+docs_root: 'PATIENT DOCUMENTS'
 allowed_extensions: [".pdf", ".png", ".jpg", ".jpeg", ".xls", ".xlsx", ".csv", ".json"]
 max_file_mb: 15
 
@@ -32,13 +34,11 @@ defaults:
   line_of_treatment: "Surgical Management"
   treatment: "Others"
   room_type: "Others"
-  diagnosis: "CATARACT IN LEFT EYE"
-  treatment_details: "CATARACT IN LEFT EYE"
+  # no default diagnosis on purpose: a blank one would file the wrong eye
   package_code: "2A.S3.00029"
   remarks: "PATIENT PREAUTH DOC ATTACHED FOR APPROVAL"
-  doctor_name: "SAMPLE DOCTOR"
-  doctor_reg_no: "00000000000"
-  doctor_mobile: ""
+  # no default doctor either. Reg no. and mobile are looked up in doctors.yaml
+  # for the doctor named in the row.
 
 # Date format the IHX date picker shows, e.g. 02/Dec/2026 04:17 PM
 date_format: "%d/%b/%Y %I:%M %p"
@@ -51,13 +51,13 @@ step_mode: false
 
 # Aadhaar checks (logic from the ECHS bot). The sheet's Aadhaar is always checked
 # offline: 12 digits, never starting 0/1, valid Aadhaar checksum.
-# With read_card_with_ai: true, Gemini also reads the Aadhaar card in the patient's
+# With read_card_with_ai on, Gemini also reads the Aadhaar card in the patient's
 # folder (a file whose name contains "aadhar"/"aadhaar") and the bot stops the
 # patient if the card's number or name differs from the sheet.
 # Key: set the GEMINI_API_KEY environment variable, or paste it alone into gemini_key.txt
 aadhaar_check:
-  read_card_with_ai: false
-  gemini_model: "gemini-2.5-flash"
+  read_card_with_ai: auto        # auto = on when gemini_key.txt exists; or true / false
+  gemini_model: "gemini-3.5-flash-lite"
   card_required: true            # stop if there's no Aadhaar card file in the folder
   block_on_name_mismatch: true   # stop if the card's name differs from the sheet
   block_on_edit_signs: false     # if Gemini thinks the card looks edited: true = stop, false = just warn
