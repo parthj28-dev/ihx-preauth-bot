@@ -21,7 +21,7 @@ import yaml
 
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
-from data_source import get_patients, validate  # noqa: E402
+from data_source import get_patients, phone10, validate  # noqa: E402
 
 # quiet clinical palette: neutral greys, one blue accent
 BG, SURFACE, LINE = "#f5f5f3", "#ffffff", "#e3e3df"
@@ -308,7 +308,7 @@ class Launcher(tk.Tk):
 
         def save():
             name = doctor_key(vals["name"].get())
-            mob = re.sub(r"\D", "", vals["mobile"].get())[-10:]
+            mob = phone10(vals["mobile"].get())
             if not name:
                 messagebox.showwarning("Doctor", "Enter the doctor's name", parent=win)
                 return
@@ -427,7 +427,8 @@ class Launcher(tk.Tk):
         for w in self.ask_btns.winfo_children():
             w.destroy()
         if kind == "submit":
-            text = "The form is filled in. Check all three tabs and the documents in the browser, then click Submit there yourself."
+            text = ("The form is filled in and NOT submitted. Check the documents, close their pop-up with its X, and check all three tabs. "
+                    "Then click Submit in the browser yourself. Every Submit button files the claim, including the one in the pop-up.")
             buttons = [("I clicked Submit", "d", "Primary"), ("Not submitted", "s", "Quiet"), ("Stop", "q", "Quiet")]
         elif kind == "step":
             m = re.search(r"'(.+?)' done", prompt)

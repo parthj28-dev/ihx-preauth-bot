@@ -22,11 +22,11 @@ from pathlib import Path
 import yaml
 from playwright.sync_api import Locator, Page, TimeoutError as PWTimeout, sync_playwright
 
-from data_source import Patient, get_patients, validate
+from data_source import Patient, date_warnings, get_patients, validate
 import aadhaar_check
 
 HERE = Path(__file__).parent
-VERSION = "22 Dec, v12"
+VERSION = "22 Dec, v13"
 
 
 class SkipPatient(Exception):
@@ -67,6 +67,7 @@ class IHX:
         self.t = int(cfg.get("timeout_s", 20)) * 1000
         page.set_default_timeout(self.t)
         self.step_mode = cfg.get("step_mode", False)
+        self.docs_popup_open = False
 
     # ---------- generic helpers ----------
     def by_placeholder(self, text: str) -> Locator:
@@ -154,8 +155,33 @@ class IHX:
     # IHX buttons the bot must never press: the final submit and Save to draft
     NEVER = ":not([data-testid='submit-new-admission']):not([data-testid='save-to-draft'])"
 
+    # Second lock, inside the page itself: while the bot is working, any click on a Submit
+    # or Save to draft button is thrown away, whichever part of the bot made it. It is off
+    # whenever it's the person's turn, and expires by itself if the bot is closed.
+    LOCK_JS = """(on) => {
+        window.__ihxBotLock = on ? Date.now() + 300000 : 0;
+        if (window.__ihxBotGuard) return;
+        window.__ihxBotGuard = true;
+        const forbidden = b => ['submit-new-admission', 'save-to-draft'].includes(b.dataset.testid)
+            || /^\\s*(submit|save to draft)\\s*$/i.test(b.textContent);
+        for (const type of ['pointerdown', 'mousedown', 'click']) window.addEventListener(type, e => {
+            const b = e.target.closest && e.target.closest('button, [role=button]');
+            if (b && Date.now() < window.__ihxBotLock && forbidden(b)) {
+                e.preventDefault(); e.stopImmediatePropagation(); window.__ihxBotBlocked = (window.__ihxBotBlocked || 0) + 1;
+            }
+        }, true);
+    }"""
+
+    def lock_submit(self, on: bool):
+        try:
+            self.page.evaluate(self.LOCK_JS, on)
+        except Exception:
+            pass  # page is loading; step() sets the lock again
+
     def click_button(self, name: str):
         """Click a button by its visible text, never IHX's submit or save-to-draft."""
+        if re.fullmatch(r"\s*(submit|save to draft)\s*", name, re.I):
+            raise RuntimeError("refusing to press a Submit or Save to draft button")
         if name.lower() == "next":
             # the form's own Next at the bottom; the header "Next" is IHX's final submit
             btn = self.page.locator("[data-testid='stepper-next']").locator("visible=true")
@@ -179,14 +205,21 @@ class IHX:
 
     def step(self, name: str, fn, p: Patient):
         print(f"   - {name} ...", end=" ", flush=True)
+        self.lock_submit(True)
         try:
-            fn(p)
+            try:
+                fn(p)
+            finally:
+                self.lock_submit(False)  # from here on it's the person's turn
             print("ok")
         except (SkipPatient, QuitRun):
             raise
         except Exception as e:
             print("NEEDS YOU")
             print(f"     Couldn't do '{name}' automatically: {str(e).splitlines()[0][:160]}")
+            if fn == self.upload_documents:
+                print("     WARNING: the Submit button in the documents pop-up files the claim. Upload the files and\n"
+                      "     type the remark, but don't click Submit yet.")
             a = ask("     Do this step by hand in the browser, then press Enter "
                     "(s = skip this patient, q = quit): ")
             if a == "s":
@@ -259,6 +292,7 @@ class IHX:
 
     def open_new_admission(self, p: Patient):
         self.page.goto(self.cfg["portal_url"])
+        self.lock_submit(True)  # the reload cleared it
         self.page.get_by_role("button", name="New Admission").click()
         # IHX (Ant Design): the payer box is input#payer; its "placeholder" is a span
         self.page.locator("#payer").wait_for(state="visible", timeout=self.t)
@@ -460,12 +494,21 @@ class IHX:
         self.page.keyboard.press("Escape")
 
     def upload_documents(self, p: Patient):
+        """Upload the files and type the remark, then STOP.
+
+        The pop-up's own Submit button files the claim ("Claim successfully submitted"),
+        it does not just attach the documents. So the bot never presses it.
+        """
+        self.docs_popup_open = True
         files = find_documents(p, self.cfg)
         print(f"\n     files: {', '.join(f.name for f in files)}", end=" ")
-        self.page.get_by_text("Add Documents", exact=False).first.click()
+        self.safe_click(self.page.get_by_text("Add Documents", exact=False).locator("visible=true").first)
         modal = self.page.locator(".ant-modal:visible, [role=dialog]:visible").last
         modal.wait_for(timeout=self.t)
-        self.page.locator("input[type=file]").first.set_input_files([str(f) for f in files])
+        chooser = modal.locator("input[type=file]")
+        if not chooser.count():
+            chooser = self.page.locator("input[type=file]")
+        chooser.first.set_input_files([str(f) for f in files])
         # wait until every file shows "Uploaded"
         deadline = time.time() + 120
         while modal.get_by_text("Uploaded", exact=True).count() < len(files):
@@ -473,24 +516,27 @@ class IHX:
                 raise RuntimeError("upload didn't finish within 2 minutes")
             time.sleep(1)
         self.type_into(modal.get_by_placeholder("Remarks for document upload"), p.remarks)
-        modal.get_by_role("button", name="Submit").click()
-        modal.wait_for(state="hidden", timeout=self.t)
 
     def hand_over_for_submit(self, p: Patient) -> str:
-        btn = self.page.locator("[data-testid='submit-new-admission']").first  # only highlighted, never clicked
+        """The person's turn: the bot only outlines the Submit buttons, it never clicks them."""
         try:
-            btn.scroll_into_view_if_needed()
-            btn.evaluate("b => { b.style.outline='4px solid #ff4d4f'; b.style.outlineOffset='3px'; }")
+            self.page.evaluate("""() => document.querySelectorAll('button').forEach(b => {
+                if (b.dataset.testid === 'submit-new-admission' || /^\\s*submit\\s*$/i.test(b.textContent)) {
+                    b.style.outline = '4px solid #ff4d4f'; b.style.outlineOffset = '3px'; } })""")
         except Exception:
             pass
-        print(f"\n   >> {p.patient_name} is filled in. Check the form in the browser and "
-              f"click Submit yourself.")
+        print(f"\n   >> {p.patient_name} is filled in. NOTHING HAS BEEN SUBMITTED YET.")
+        if self.docs_popup_open:
+            print("   Check the uploaded files in the pop-up. To see the rest of the form, close the pop-up with its X.\n"
+                  "   WARNING: every Submit button files the claim, including the one in the documents pop-up.")
+        print("   When everything is right, click Submit yourself.")
         while True:
             a = ask("   Then type d = submitted, s = skipped/not submitted, q = quit: ", "submit")
             if a in ("d", "s", "q"):
                 return {"d": "SUBMITTED", "s": "SKIPPED", "q": "QUIT"}[a]
 
     def run_patient(self, p: Patient) -> str:
+        self.docs_popup_open = False
         for name, fn in [
             ("Open New Admission", self.open_new_admission),
             ("Payer / TPA", self.select_payer),
@@ -718,7 +764,7 @@ def main():
         folder = patient_folder(p, cfg)
         problems, notes = aadhaar_check.check_patient(p, cfg, folder if folder.exists() else None)
         problems += validate(p)
-        for n in list(p.source_notes) + notes:
+        for n in list(p.source_notes) + date_warnings(p) + notes:
             print(f"  {p.patient_name}: {n}", flush=True)
         if not cfg.get("no_upload"):
             try:

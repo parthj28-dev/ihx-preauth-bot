@@ -179,11 +179,11 @@ def find_card(folder: Path) -> Optional[Path]:
 def _pages_as_images(path: Path) -> list[tuple[bytes, str]]:
     if path.suffix.lower() in IMAGE_TYPES:
         return [(path.read_bytes(), IMAGE_TYPES[path.suffix.lower()])]
-    import fitz  # PyMuPDF
+    import pymupdf
     out = []
-    with fitz.open(path) as pdf:
+    with pymupdf.open(path) as pdf:
         for page in list(pdf)[:MAX_CARD_PAGES]:
-            out.append((page.get_pixmap(matrix=fitz.Matrix(2, 2)).tobytes("png"), "image/png"))
+            out.append((page.get_pixmap(matrix=pymupdf.Matrix(2, 2)).tobytes("png"), "image/png"))
     return out
 
 

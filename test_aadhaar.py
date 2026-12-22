@@ -45,12 +45,12 @@ for a, b, want in [("RAMADEVI", "Rama Devi", True), ("DEVI", "Rama Devi", False)
     check(f"names {a!r} / {b!r}", A.names_match(a, b), want)
 
 # --- whole card check on real files ------------------------------------------
-import fitz  # noqa: E402
+import pymupdf  # noqa: E402
 
 tmp = Path(tempfile.mkdtemp())
 for d in ("PDFCARD", "JPGCARD", "NOCARD"):
     (tmp / d).mkdir()
-pdf = fitz.open()
+pdf = pymupdf.open()
 page = pdf.new_page()
 page.insert_text((50, 80), "AADHAAR SAMPLE")
 pdf.save(tmp / "PDFCARD" / "PATIENT ADHAR CARD.pdf")

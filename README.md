@@ -126,8 +126,11 @@ Every file in that folder is uploaded to IHX, so keep only the right ones there.
 3. The black window shows a numbered list of pending patients. **Type the number and press Enter.** For several, type `1,3`; for all, type `A`. `R` reloads the sheet and `Q` quits.
 4. The bot fills one section and stops. Check that section in Chrome, then press **Enter** in the black window to go on.
 5. If it says **NEEDS YOU**, do that one step yourself in Chrome, then press **Enter**. Or type `s` to skip the patient, `q` to stop.
-6. At the end, the submit button gets a red outline. Check the name, eye, dates, doctor, package and documents.
-7. **Click Submit in Chrome yourself.**
+6. At the end, the documents pop-up is open and the Submit buttons have a red outline. Nothing has been submitted yet. Check the uploaded files, close the pop-up with its X, and check the name, eye, dates, doctor and package on all three tabs.
+7. **When everything is right, click Submit in Chrome yourself.**
+
+> **Every Submit button files the claim, including the one inside the documents pop-up.** That one doesn't just attach the documents. Don't click it until you've checked everything.
+
 8. In the black window, type `d` if you submitted it or `s` if you didn't, then press Enter.
 
 Don't click or type in the bot's Chrome window while it is filling a section.
@@ -174,6 +177,11 @@ To run a submitted patient again, clear their status cell.
 | Aadhaar ... is not a valid Aadhaar number | A digit is wrong. Copy it again from the card. A 16-digit number is the VID, not the Aadhaar |
 | diagnosis is blank / doctor name is blank | Fill that cell. The bot never guesses the eye or the doctor |
 | discharge is not after admission | Correct the dates |
+| admission date is more than a year from today | Usually a typing mistake in the year. Correct it |
+| CHECK: ... more than 30 days from today, or the stay is ... days long | Only a warning. Check the dates against the papers |
+| diagnosis doesn't say LEFT or RIGHT eye | Pick the diagnosis from the drop-down |
+| diagnosis says one eye but treatment details says the other | Correct whichever is wrong |
+| the doctor is still the made-up SAMPLE DOCTOR | Type the real doctor's name |
 
 **Documents and Aadhaar card**
 
@@ -199,6 +207,7 @@ If the card's spelling is really different for the right patient, open `config.y
 | cards exactly named ... pick the right one by hand | The name in the sheet isn't exactly the name on IHX, or two people share it. Click the right card, then press Enter |
 | Next is greyed out. IHX says ... | Fix the field IHX names, then press Enter |
 | dates picked, but the times need you | Set the two times in the calendar, click OK and Apply, then press Enter |
+| NEEDS YOU at "Upload documents" | Add the files and the remark by hand, but **don't click Submit in the pop-up yet**, because it files the claim. Press Enter |
 | Any other NEEDS YOU | Do that step by hand and press Enter |
 
 If the bot gets stuck at the same step every time, IHX has probably changed its page. See [For developers](#14-for-developers). Patients can still be finished by doing that step by hand.
@@ -229,11 +238,13 @@ Don't copy the old `bot.py`, `config.yaml` or the `.venv` folder.
 
 ## 13. Not tested yet
 
+Tested on 22 December 2026: setup on a Windows 11 computer that already had Python and Chrome, the patient checks, the launcher, and a practice run of one patient on the live IHX site.
+
 Watch these closely the first time and check the result yourself:
 
-- **Uploading documents on the live IHX site.** Live runs so far left this step out.
+- **Uploading documents on the live IHX site.** Live runs so far left this step out. It was tested on a copy of the page.
 - **Reading an Aadhaar card with a real Gemini key.** Tested only with a stand-in.
-- **Setup on a real Windows computer.** The files were tested in a Windows emulator.
+- **Setup on a computer without Python or Chrome.**
 
 Do the first real patients with someone who knows how to file a pre-auth by hand.
 
@@ -267,7 +278,12 @@ Python 3.10+ and [Playwright](https://playwright.dev/python/), attached over CDP
 
 **When IHX changes its page:** leave the page where the bot stopped and run `.venv\Scripts\python.exe diagnose.py` in a command window. It only reads the page, and saves `diagnose.txt`, `diagnose.png` and `diagnose_calendar.html`. For a pop-up that closes when you switch windows, add `15` for a 15-second countdown. These files can contain patient details, so don't share them outside the team.
 
-**Safety rule to keep:** `IHX.NEVER` in `bot.py` stops the bot pressing `submit-new-admission` or `save-to-draft`. The header button labelled "Next" is IHX's real submit button.
+**Safety rules to keep** (`bot.py`):
+- The header button `submit-new-admission` is IHX's real submit button. Its label is "Next" until documents are uploaded, then "Submit".
+- The Submit button in the documents pop-up **also files the claim**. `upload_documents` must stop before it.
+- `IHX.NEVER` and `click_button` refuse Submit and Save to draft. `IHX.LOCK_JS` also blocks clicks on them inside the page while the bot is working, and is released when it's the person's turn.
+
+**Never use v12 or older for a real run.** Those versions press the pop-up's Submit, so they file the claim before anyone has checked it.
 
 **Using Yeshasvini's claim report as the patient list:** set `data_source: yeshasvini_report` and its `path` in `config.yaml`. The 16-digit Card Number is used for the search, and the 10-digit URN to check the member. The report has no Aadhaar, doctor or times. Set `doctor_name` under `defaults`, and the times under `yeshasvini_report`. The eye is read from the approval remarks, and the bot stops if it isn't there.
 

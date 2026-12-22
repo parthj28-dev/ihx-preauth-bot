@@ -42,8 +42,11 @@ PART C - RUN THE BOT
 11. The bot fills one section and stops. Check it in Chrome, then press Enter in
     the black window to go on.
     If it says NEEDS YOU, do that one step yourself in Chrome, then press Enter.
-12. At the end, check everything: name, eye, dates, doctor, package, documents.
-    Click Submit in Chrome YOURSELF. The bot never does.
+12. At the end the documents pop-up is open. Nothing is submitted yet.
+    Check the files, close the pop-up with its X, then check everything else:
+    name, eye, dates, doctor, package.
+    When all is right, click Submit in Chrome YOURSELF. The bot never does.
+    EVERY Submit button files the claim, also the one in the documents pop-up.
 13. In the black window type d if you submitted, or s if you did not. Press Enter.
 
 
