@@ -5,3 +5,8 @@ diagnose.png
 diagnose_calendar.html
 __pycache__/
 *.pyc
+.venv/
+.env
+PATIENT DOCUMENTS/*
+!PATIENT DOCUMENTS/*.txt
+yeshasvini_report.xlsx
