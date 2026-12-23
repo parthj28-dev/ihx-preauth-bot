@@ -22,11 +22,12 @@ from pathlib import Path
 import yaml
 from playwright.sync_api import Locator, Page, TimeoutError as PWTimeout, sync_playwright
 
-from data_source import Patient, date_warnings, get_patients, validate
+from data_source import Patient, date_warnings, get_all_cases, get_patients, validate
 import aadhaar_check
+import case_checks
 
 HERE = Path(__file__).parent
-VERSION = "22 Dec, v13"
+VERSION = "23 Dec, v14"
 
 
 class SkipPatient(Exception):
@@ -68,6 +69,7 @@ class IHX:
         page.set_default_timeout(self.t)
         self.step_mode = cfg.get("step_mode", False)
         self.docs_popup_open = False
+        self.quit_after = False
 
     # ---------- generic helpers ----------
     def by_placeholder(self, text: str) -> Locator:
@@ -532,8 +534,12 @@ class IHX:
         print("   When everything is right, click Submit yourself.")
         while True:
             a = ask("   Then type d = submitted, s = skipped/not submitted, q = quit: ", "submit")
-            if a in ("d", "s", "q"):
-                return {"d": "SUBMITTED", "s": "SKIPPED", "q": "QUIT"}[a]
+            if a in ("d", "s"):
+                return {"d": "SUBMITTED", "s": "SKIPPED"}[a]
+            if a == "q":  # never stop without knowing whether this claim was filed
+                self.quit_after = True
+                b = ask(f"   Before stopping: did you submit {p.patient_name}? d = yes, s = no: ", "submit")
+                return {"d": "SUBMITTED", "s": "SKIPPED"}.get(b, "QUIT")
 
     def run_patient(self, p: Patient) -> str:
         self.docs_popup_open = False
@@ -552,6 +558,9 @@ class IHX:
                 print("   - Upload documents ... skipped (--no-upload)")
                 continue
             self.step(name, fn, p)
+        if not self.cfg.get("no_upload"):
+            # noted before the person's turn, so closing the window can't lose it
+            case_checks.record(p, "UNKNOWN")
         return self.hand_over_for_submit(p)
 
 
@@ -629,14 +638,9 @@ def pick_patients(load) -> list[Patient]:
 
 # ---------- documents ----------
 def patient_folder(p: Patient, cfg: dict) -> Path:
-    """docs_root/<patient name> (or the docs_folder column), matched without caring about case."""
-    root = Path(cfg["docs_root"])
-    folder = root / (p.docs_folder or p.patient_name)  # a full path in docs_folder wins over root
-    if not folder.exists() and root.exists():
-        hits = [d for d in root.iterdir() if d.is_dir() and d.name.upper() == folder.name.upper()]
-        if hits:
-            folder = hits[0]
-    return folder
+    """The docs_folder column, else '<patient name> <URN>', else '<patient name>' in docs_root.
+    case_checks.check_case stops the patient if the last one could be somebody else's."""
+    return case_checks.find_folder(Path(cfg["docs_root"]), p.patient_name, p.urn, p.docs_folder)[0]
 
 
 def find_documents(p: Patient, cfg: dict) -> list[Path]:
@@ -673,9 +677,24 @@ def log_result(p: Patient, status: str, note: str = ""):
                     status, note, p.row_ref])
 
 
+def print_skipped(skipped: list) -> None:
+    """Report rows that already have a claim, counted by reason."""
+    if not skipped:
+        return
+    print(f"\nNOT IN THE LIST - {len(skipped)} report row(s) already have a claim:")
+    for why in dict.fromkeys(s[2] for s in skipped):
+        names = [f"{n} (URN ...{u[-4:]})" for n, u, w in skipped if w == why]
+        more = "" if len(names) <= 5 or why.startswith("rejected") else f" and {len(names) - 5} more"
+        print(f"  {why}: {len(names)} - " + ", ".join(names if not more else names[:5]) + more)
+    if any(s[2].startswith("rejected") for s in skipped):
+        print("  To file a rejected or cancelled one again, add it to patients.xlsx.")
+
+
 def write_status_to_excel(cfg: dict, p: Patient, status: str):
     if cfg["data_source"] != "excel" or not p.excel_row:
-        return
+        return  # Yeshasvini's report is never changed; submitted_claims.json has it
+    if p.again and status != "SUBMITTED":
+        return  # keep AGAIN in the cell until it really is submitted
     try:
         from openpyxl import load_workbook
         wb = load_workbook(cfg["excel_path"])
@@ -689,7 +708,8 @@ def write_status_to_excel(cfg: dict, p: Patient, status: str):
         ws.cell(row=p.excel_row, column=col, value=status)
         wb.save(cfg["excel_path"])
     except PermissionError:
-        print("   (couldn't write status to the Excel file - is it open? results.csv has it)")
+        print(f"   (couldn't write {status} to the Excel file - is it open? Close it and type it in the status cell of "
+              f"row {p.excel_row}. results.csv has it too)")
 
 
 def main():
@@ -734,7 +754,15 @@ def main():
     if cfg.get("attach_to_open_chrome", False) and not args.check_only:
         ensure_bot_chrome(cfg, int(cfg.get("debug_port", 9222)))
 
-    patients = pick_patients(lambda: get_patients(cfg)) if args.pick else get_patients(cfg)
+    def load():
+        skipped = []
+        found = get_patients(cfg, skipped)
+        print_skipped(skipped)
+        return found
+
+    patients = pick_patients(load) if args.pick else load()
+    # compared with EVERY row, not only the chosen patients or this doctor's
+    cases, ledger = get_all_cases(cfg), case_checks.load_ledger()
     if args.doctor:
         # only rows that name this doctor; rows with no doctor are never guessed
         unnamed = [p for p in patients if not p.doctor_name]
@@ -764,9 +792,11 @@ def main():
         folder = patient_folder(p, cfg)
         problems, notes = aadhaar_check.check_patient(p, cfg, folder if folder.exists() else None)
         problems += validate(p)
-        for n in list(p.source_notes) + date_warnings(p) + notes:
+        clash, clash_notes = case_checks.check_case(p, cases, ledger, Path(cfg["docs_root"]))
+        problems += clash
+        for n in list(p.source_notes) + date_warnings(p) + clash_notes + notes:
             print(f"  {p.patient_name}: {n}", flush=True)
-        if not cfg.get("no_upload"):
+        if not cfg.get("no_upload") and not clash:
             try:
                 find_documents(p, cfg)
             except Exception as e:
@@ -822,10 +852,14 @@ def main():
                 print("Stopped.")
                 break
             if status == "QUIT":
+                log_result(p, "UNKNOWN", "stopped without saying whether it was submitted")
                 break
+            case_checks.record(p, "SUBMITTED" if status == "SUBMITTED" else None)
             log_result(p, status)
             write_status_to_excel(cfg, p, status)
             done += status == "SUBMITTED"
+            if bot.quit_after:
+                break
 
         print(f"\nFinished. {done} submitted. Log: {HERE / 'results.csv'}")
         if not attached:

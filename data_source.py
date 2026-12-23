@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from case_checks import Case, ledger_match, load_ledger
+
 
 @dataclass
 class Patient:
@@ -40,6 +42,7 @@ class Patient:
     gender: str = ""
     source_notes: list = field(default_factory=list, repr=False)
     row_ref: str = field(default="", repr=False)  # e.g. "Excel row 4", for logs
+    again: bool = field(default=False, repr=False)  # status AGAIN: file it again on purpose
     excel_row: int = field(default=0, repr=False)  # sheet row number, for writing status back
 
     def apply_defaults(self, defaults: dict) -> "Patient":
@@ -97,10 +100,29 @@ class ExcelSource:
     def __init__(self, path: str):
         self.path = Path(path)
 
-    def get_patients(self, defaults: dict) -> list[Patient]:
+    def _read(self):
         # dtype=str keeps URNs / Aadhaar from losing digits
         df = pd.read_excel(self.path, dtype=str)
-        df.columns = [c.strip().lower() for c in df.columns]
+        df.columns = [str(c).strip().lower() for c in df.columns]
+        return df
+
+    def all_cases(self) -> list[Case]:
+        """Every row, finished ones too, to compare each patient with."""
+        out = []
+        for idx, r in self._read().iterrows():
+            if not _digits(r.get("urn")):
+                continue
+            try:
+                day = _date(r.get("admission_dt"), idx).strftime("%Y-%m-%d")
+            except ValueError:
+                day = ""
+            out.append(Case(_digits(r.get("urn")), " ".join(_clean(r.get("patient_name")).upper().split()),
+                            _digits(r.get("aadhaar")), day, _clean(r.get("docs_folder")),
+                            _clean(r.get("status")).upper() in ("SUBMITTED", "DONE"), f"Excel row {idx + 2}"))
+        return out
+
+    def get_patients(self, defaults: dict) -> list[Patient]:
+        df = self._read()
         missing = [c for c in REQUIRED if c not in df.columns]
         if missing:
             raise ValueError(f"{self.path} is missing columns: {', '.join(missing)}")
@@ -125,6 +147,7 @@ class ExcelSource:
                     "doctor_name", "doctor_reg_no", "room_type", "package_code",
                     "docs_folder", "remarks", "payer"]},
                 doctor_mobile=phone10(r.get("doctor_mobile")),
+                again=_clean(r.get("status")).upper() == "AGAIN",
                 row_ref=f"Excel row {idx + 2}",
                 excel_row=idx + 2,
             )
@@ -154,10 +177,67 @@ class YeshasviniReportSource:
     def __init__(self, path: str, times: dict):
         self.path = Path(path)
         self.times = times or {}
+        self.skipped = []          # (patient name, URN, reason) for rows that already have a claim
+
+    def _sheet(self):
+        from openpyxl import load_workbook
+        return load_workbook(self.path, data_only=True).active
+
+    # Any of these being filled means Yeshasvini already has a claim for the row.
+    TEXT_COLS = {"paid status", "status", "current status", "latest status"}   # "Status" appears 3 times
+    MARK_COLS = {"preauth initiated", "claim submitted date", "pre auth approved datetime",
+                 "claim approved datetime", "utr number"}
+    REFUSED_COLS = {"preauth cancelled datetime", "preauth denied datetime", "claim rejected datetime"}
+
+    @classmethod
+    def existing_claim(cls, ws, r: int) -> str:
+        """Why this row must not be filed, or "" when nothing has been filed for it yet.
+        Wording the bot doesn't know also stops the row: a second claim is worse than a wait."""
+        texts, marked, refused, found = [], False, False, False
+        for i, c in enumerate(ws[1], start=1):
+            h = str(c.value or "").strip().lower()
+            if h not in cls.TEXT_COLS | cls.MARK_COLS | cls.REFUSED_COLS:
+                continue
+            found = True
+            v = _clean(ws.cell(r, i).value)
+            if v.lower() in ("", "-", "--", "na", "n/a", "nil", "none", "null", "nan"):
+                continue
+            if h in cls.TEXT_COLS:
+                texts.append(v)
+            refused |= h in cls.REFUSED_COLS
+            marked |= h in cls.MARK_COLS
+        if not found:
+            raise ValueError("the report has no status columns, so the bot can't tell which claims already exist")
+        t = " | ".join(texts).lower()
+        if refused or re.search(r"reject|denied|cancel", t):
+            return "rejected or cancelled"
+        if re.search(r"\bpaid\b", t) and not re.search(r"\b(not|un)[ -]?paid\b", t):
+            return "already paid"
+        if re.search(r"\bapproved\b", t) and not re.search(r"\bnot approved\b", t):
+            return "already approved"
+        if texts or marked:
+            return "already on Yeshasvini" + (f" ({texts[0]})" if texts else "")
+        return ""
+
+    def all_cases(self) -> list[Case]:
+        ws = self._sheet()
+        col = {}
+        for i, c in enumerate(ws[1], start=1):
+            col.setdefault(str(c.value or "").strip().lower(), i)
+        out = []
+        for r in range(2, ws.max_row + 1):
+            card = _digits(ws.cell(r, col["card number"]).value)
+            if not card:
+                continue
+            doa = ws.cell(r, col["date of admission"]).value
+            out.append(Case(card, " ".join(_clean(ws.cell(r, col["patient name"]).value).upper().split()), "",
+                            doa.strftime("%Y-%m-%d") if isinstance(doa, datetime) else "", "",
+                            bool(self.existing_claim(ws, r)), f"report row {r}"))
+        return out
 
     def get_patients(self, defaults: dict) -> list[Patient]:
-        from openpyxl import load_workbook
-        ws = load_workbook(self.path, data_only=True).active
+        ws = self._sheet()
+        self.skipped = []
         col = {}
         for i, c in enumerate(ws[1], start=1):          # first column wins for repeated headers
             col.setdefault(str(c.value or "").strip().lower(), i)
@@ -174,6 +254,10 @@ class YeshasviniReportSource:
         for r in range(2, ws.max_row + 1):
             card = _digits(get(r, "Card Number"))
             if not card:
+                continue
+            why = self.existing_claim(ws, r)
+            if why:
+                self.skipped.append((" ".join(_clean(get(r, "Patient Name")).upper().split()), card, why))
                 continue
             notes = []
             doa, dod = get(r, "Date Of Admission"), get(r, "Date Of Discharge")
@@ -278,11 +362,33 @@ def date_warnings(p: Patient) -> list[str]:
     return out
 
 
-def get_patients(cfg: dict) -> list[Patient]:
+def _source(cfg: dict):
     kind = cfg["data_source"]
     if kind == "yeshasvini_report":
         y = cfg.get("yeshasvini_report", {}) or {}
-        src = YeshasviniReportSource(y.get("path", "yeshasvini_report.xlsx"), y.get("times", {}))
-    else:
-        src = ExcelSource(cfg["excel_path"]) if kind == "excel" else HISSource()
-    return src.get_patients(cfg.get("defaults", {}))
+        return YeshasviniReportSource(y.get("path", "yeshasvini_report.xlsx"), y.get("times", {}))
+    return ExcelSource(cfg["excel_path"]) if kind == "excel" else HISSource()
+
+
+def get_patients(cfg: dict, skipped: list | None = None) -> list[Patient]:
+    """Patients still to be filed. `skipped` collects (name, URN, reason) for report rows
+    that already have a claim."""
+    src = _source(cfg)
+    out = src.get_patients(cfg.get("defaults", {}))
+    if cfg["data_source"] == "yeshasvini_report":
+        # the report is Yeshasvini's own file and has no status cell for the bot to fill,
+        # so what the bot submitted comes from submitted_claims.json
+        ledger = load_ledger()
+        for p in out[:]:
+            hit = ledger_match(p, ledger)
+            if hit and hit["state"] == "SUBMITTED":
+                src.skipped.append((p.patient_name, p.urn, "already submitted with this bot"))
+                out.remove(p)
+        if skipped is not None:
+            skipped += src.skipped
+    return out
+
+
+def get_all_cases(cfg: dict) -> list[Case]:
+    """Every row in the source, finished or not."""
+    return _source(cfg).all_cases()

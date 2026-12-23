@@ -21,7 +21,8 @@ import yaml
 
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
-from data_source import get_patients, phone10, validate  # noqa: E402
+from data_source import get_all_cases, get_patients, phone10, validate  # noqa: E402
+import case_checks  # noqa: E402
 
 # quiet clinical palette: neutral greys, one blue accent
 BG, SURFACE, LINE = "#f5f5f3", "#ffffff", "#e3e3df"
@@ -192,7 +193,9 @@ class Launcher(tk.Tk):
                     if k not in ("doctor_name", "doctor_reg_no", "doctor_mobile")}
         try:
             cfg = dict(self.cfg, defaults=defaults)
-            self.rows = get_patients(cfg)
+            self.skipped = []
+            self.rows = get_patients(cfg, self.skipped)
+            self.cases, self.ledger = get_all_cases(cfg), case_checks.load_ledger()
             self.load_error = ""
         except Exception as e:
             self.rows, self.load_error = [], str(e)
@@ -219,10 +222,13 @@ class Launcher(tk.Tk):
             if doc.get(f) and not getattr(p, f, ""):
                 setattr(q, f, str(doc[f]))
         problems = validate(q)
-        try:
-            find_documents(q, self.cfg)
-        except Exception as e:
-            problems.append(str(e))
+        clash, _ = case_checks.check_case(q, self.cases, self.ledger, Path(self.cfg["docs_root"]))
+        problems += clash
+        if not clash:
+            try:
+                find_documents(q, self.cfg)
+            except Exception as e:
+                problems.append(str(e))
         return "; ".join(problems)
 
     # ---------- doctors column ----------
@@ -276,6 +282,8 @@ class Launcher(tk.Tk):
         unnamed = [p.patient_name for p in self.rows if not p.doctor_name]
         note = (f"  {len(unnamed)} row(s) in the sheet have no doctor name and won't run for anyone: "
                 + ", ".join(unnamed[:4]) + ("…" if len(unnamed) > 4 else "")) if unnamed else ""
+        if self.skipped:
+            note += f"  {len(self.skipped)} report row(s) already have a claim and are left out."
         if self.load_error:
             self.summary.config(text=f"Couldn't read the patient list: {self.load_error}", fg=WARN)
         elif not pts:
