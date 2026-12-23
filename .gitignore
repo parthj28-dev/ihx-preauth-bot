@@ -1,5 +1,7 @@
 browser_profile/
 results.csv
+submitted_claims.json
+submitted_claims.tmp
 diagnose.txt
 diagnose.png
 diagnose_calendar.html

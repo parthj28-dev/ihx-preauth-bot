@@ -112,6 +112,10 @@ Row 2 is a made-up example marked SKIP. Delete it, or type over it and clear its
 
 Every file in that folder is uploaded to IHX, so keep only the right ones there.
 
+**Two patients with the same name:** add the URN after the name, for example `LAKSHMAMMA 1234567890123456`, or just its last 4 digits, `LAKSHMAMMA 3456`. Until each has their own folder, the bot stops them and creates the folders for you to fill. This also applies if the other patient was submitted earlier.
+
+**One patient with two admissions:** clear the old files out of the folder first, or name a separate folder in `docs_folder`.
+
 ## 7. Run the bot
 
 | Double-click | What it does |
@@ -152,8 +156,9 @@ IHX may keep a draft for a practice run or a run you stopped. Delete those draft
   - `SKIPPED`: not submitted. It stays in the list.
   - `CHECK DATA`: something needs fixing. It stays in the list.
 - **`results.csv`**: a log of every patient, with the time and the reason.
+- **`submitted_claims.json`**: the bot's own record of what was submitted, so the same claim isn't filed twice. Don't edit or delete it.
 
-To run a submitted patient again, clear their status cell.
+**To file a submitted patient again on purpose, type `AGAIN` in their status cell.** Clearing the cell isn't enough.
 
 ## 10. Messages and how to fix them
 
@@ -182,12 +187,18 @@ To run a submitted patient again, clear their status cell.
 | diagnosis doesn't say LEFT or RIGHT eye | Pick the diagnosis from the drop-down |
 | diagnosis says one eye but treatment details says the other | Correct whichever is wrong |
 | the doctor is still the made-up SAMPLE DOCTOR | Type the real doctor's name |
+| a claim for this admission was already submitted | It was filed with this bot before. If you really want to file it again, type `AGAIN` in the status cell |
+| the bot was never told whether it was submitted | The last run closed at the Submit step. Look on IHX. Type `SUBMITTED` in the status cell if it was filed, or `AGAIN` if it wasn't |
+| same patient and admission date as Excel row ... | The case is in the sheet twice. Delete one row |
+| submitted_claims.json can't be read | Restore the file from a backup. Delete it only after checking on IHX what was filed |
 
 **Documents and Aadhaar card**
 
 | Message | What to do |
 |---|---|
 | the documents folder was missing, so it was created | Put the patient's files in that folder and start again |
+| another patient is also named ... | Put each patient's documents in their own folder, named with the name and URN. See [section 6](#6-add-a-patient) |
+| the documents folder is also used by a different patient | Two rows point to one folder. Correct `docs_folder`, or give each patient a folder |
 | no uploadable files | The folder is empty, or has file types IHX doesn't take. Use PDF, JPG or PNG |
 | over 15 MB | Scan again at lower quality, or split the file |
 | no Aadhaar card file in the patient's folder | Rename the card so its name contains "aadhaar" |
@@ -216,7 +227,7 @@ If the bot gets stuck at the same step every time, IHX has probably changed its 
 
 **Updating to a new version**
 1. Extract the new version into a new folder.
-2. Copy these from the old folder into the new one: `patients.xlsx`, `doctors.yaml`, `gemini_key.txt`, `results.csv`, `PATIENT DOCUMENTS` and `browser_profile`. Close the bot's Chrome window first.
+2. Copy these from the old folder into the new one: `patients.xlsx`, `doctors.yaml`, `gemini_key.txt`, `results.csv`, `submitted_claims.json`, `PATIENT DOCUMENTS` and `browser_profile`. Close the bot's Chrome window first.
 3. Run `1 SETUP - first time only` in the new folder.
 4. When the new version works, delete the old folder.
 
@@ -242,6 +253,7 @@ Tested on 22 December 2026: setup on a Windows 11 computer that already had Pyth
 
 Watch these closely the first time and check the result yourself:
 
+- **Version 14 (23 December) on the live IHX site.** Its checks for shared names and repeated claims were tested with made-up patients only.
 - **Uploading documents on the live IHX site.** Live runs so far left this step out. It was tested on a copy of the page.
 - **Reading an Aadhaar card with a real Gemini key.** Tested only with a stand-in.
 - **Setup on a computer without Python or Chrome.**
@@ -256,6 +268,8 @@ Python 3.10+ and [Playwright](https://playwright.dev/python/), attached over CDP
 |---|---|
 | `bot.py` | Main program: checks, patient menu, form filling |
 | `data_source.py` | Reads patients from Excel or Yeshasvini's claim report |
+| `case_checks.py` | Stops shared documents folders and claims filed twice |
+| `test_case_checks.py` | Tests for `case_checks.py` and the claim report. No internet needed |
 | `aadhaar_check.py` | Aadhaar checksum, name matching, Gemini card reading |
 | `test_aadhaar.py` | Tests for the Aadhaar checks. No key or internet needed |
 | `launcher.py` | Window with one tile per doctor |
@@ -286,5 +300,7 @@ Python 3.10+ and [Playwright](https://playwright.dev/python/), attached over CDP
 **Never use v12 or older for a real run.** Those versions press the pop-up's Submit, so they file the claim before anyone has checked it.
 
 **Using Yeshasvini's claim report as the patient list:** set `data_source: yeshasvini_report` and its `path` in `config.yaml`. The 16-digit Card Number is used for the search, and the 10-digit URN to check the member. The report has no Aadhaar, doctor or times. Set `doctor_name` under `defaults`, and the times under `yeshasvini_report`. The eye is read from the approval remarks, and the bot stops if it isn't there.
+
+Rows that already have a claim are left out: paid, approved, pending, or with any status or pre-auth date filled in, including wording the bot doesn't know. Rejected and cancelled ones are listed by name; to file one again, add it to `patients.xlsx`. The bot never changes the report. What it submitted is kept in `submitted_claims.json` and left out next time.
 
 **The Gemini key and git:** `gemini_key.txt` is tracked as a blank file so that new users can see where the key goes. After cloning, run `git update-index --skip-worktree gemini_key.txt` so that a filled-in key can't be committed.

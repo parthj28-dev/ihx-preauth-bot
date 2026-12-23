@@ -1,3 +1,4 @@
 Make one folder per patient, named exactly like patient_name in patients.xlsx.
 Put that patient's files inside. The Aadhaar card file must have "aadhaar" in its name.
 Every file in the folder is uploaded to IHX. Maximum 15 MB each.
+Two patients with the same name: add the URN to each folder name, e.g. LAKSHMAMMA 1234567890123456.

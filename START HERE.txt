@@ -29,6 +29,8 @@ PART B - FOR EACH PATIENT
 6. Open the PATIENT DOCUMENTS folder. Make a folder with the patient's name,
    spelled exactly as in the sheet. Put the patient's files in it.
    The Aadhaar card file must have "aadhaar" in its name.
+   Two patients with the same name: add the URN to each folder's name, for
+   example "LAKSHMAMMA 1234567890123456".
 
 
 PART C - RUN THE BOT
@@ -64,5 +66,6 @@ GOOD TO KNOW
 IF SOMETHING GOES WRONG
 - "The bot is not set up": run "1 SETUP - first time only".
 - "Chrome window didn't open": close every Chrome window the bot opened, try again.
+- "already submitted": to file it again on purpose, type AGAIN in the status cell.
 - "No pending patients": the row is missing, or its status column is not blank.
 - Every other message is explained in README.md, section 10.
